@@ -1,4 +1,4 @@
-// The loading statuses' transitions (ARCH-10): every allowed one, and refused ones.
+// The loading statuses' transitions: every allowed one, and refused ones.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // Through the build: the source imports its siblings by their .js names.

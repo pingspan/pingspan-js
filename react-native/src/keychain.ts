@@ -1,4 +1,4 @@
-// The store key kept with react-native-keychain (#350): `encryption: { key:
+// The store key kept with react-native-keychain: `encryption: { key:
 // keychainKey(Keychain) }`. Typed by the calls it makes, so the package takes no dependency on
 // react-native-keychain.
 

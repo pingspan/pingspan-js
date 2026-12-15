@@ -19,7 +19,7 @@ export type OpenSocket = (url: string, protocols: string[]) => ListenerSocket;
 
 export const openWebSocket: OpenSocket = (url, protocols) => new WebSocket(url, protocols);
 
-// The listener socket's frames (listen.v1, ADR-0057).
+// The listener socket's frames (listen.v1).
 const Frame = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready"), expires_in: z.number().int().positive() }),
   z.object({
@@ -183,7 +183,7 @@ function report(out: Output, frame: EventFrame, result: Forwarded | null): boole
   return ok;
 }
 
-/** Why a socket closed, from its close code (ADR-0057). */
+/** Why a socket closed, from its close code. */
 const closeReason = (code: number) =>
   code === 4001
     ? ("expired" as const)
@@ -343,7 +343,7 @@ const opened = (l: Listener) =>
   ]);
 
 /**
- * The connection's one lifecycle (ARCH-10): `starting` until the first socket is ready,
+ * The connection's one lifecycle: `starting` until the first socket is ready,
  * `live` while one is, `reconnecting` after one dropped.
  */
 type Phase = "starting" | "live" | "reconnecting";

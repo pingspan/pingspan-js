@@ -1,4 +1,4 @@
-// tokens_create: a driving adapter over chat.tokens.create (ADR-0004).
+// tokens_create: a driving adapter over chat.tokens.create.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ChatError, type ChatServer } from "@pingspan/sdk/server";
 import { z } from "zod";

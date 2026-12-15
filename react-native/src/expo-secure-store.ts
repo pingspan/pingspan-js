@@ -1,4 +1,4 @@
-// The store key kept with expo-secure-store (#350): `encryption: { key:
+// The store key kept with expo-secure-store: `encryption: { key:
 // secureStoreKey(SecureStore) }`. Typed by the calls it makes, so the package takes no
 // dependency on expo-secure-store.
 

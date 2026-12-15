@@ -1,4 +1,4 @@
-// The SQLite store's schema, changed only by migrations (ADR-0030). Each migration runs in
+// The SQLite store's schema, changed only by migrations. Each migration runs in
 // one transaction with the `user_version` it brings the file to, so a crash leaves the file
 // at the version before it. A migration keeps the write queue: when the shape of a stored
 // message or write changes, the migration rewrites the rows to the new shape. The inbox
@@ -42,13 +42,13 @@ export const migrations: readonly (readonly string[])[] = [
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
   ],
   [
-    // Messages name the members they mention (ADR-0061). A message saved before has
+    // Messages name the members they mention. A message saved before has
     // neither field, so it mentions no one; json_insert leaves a message that has them.
     `UPDATE messages
         SET body = json_insert(body, '$.mentionedUserIds', json('[]'), '$.mentionAll', json('false'))`,
   ],
   [
-    // Attachments carry a managed file's id, name and link expiry (ADR-0050). An external
+    // Attachments carry a managed file's id, name and link expiry. An external
     // one saved before has none of the three, so all are null. A managed one saved before
     // has links of unknown age: its expiry is set long past, so the next read of the same
     // version replaces it and an open conversation renews it at once. json_insert leaves an
@@ -64,23 +64,23 @@ export const migrations: readonly (readonly string[])[] = [
       WHERE json_array_length(body, '$.attachments') > 0`,
   ],
   [
-    // Messages say whether your server sent them silent (ADR-0065). A message saved before
+    // Messages say whether your server sent them silent. A message saved before
     // was not; json_insert leaves a message that has the field.
     `UPDATE messages SET body = json_insert(body, '$.silent', json('false'))`,
   ],
   [
-    // Messages carry the preview of their first https link (ADR-0068). A message saved
+    // Messages carry the preview of their first https link. A message saved
     // before has none; json_insert leaves a message that has the field.
     `UPDATE messages SET body = json_insert(body, '$.linkPreview', json('null'))`,
   ],
   [
-    // Replies quote their parent (ADR-0081). A message saved before has no quote; null makes
+    // Replies quote their parent. A message saved before has no quote; null makes
     // the next read of the same version, which has it, replace it. json_insert leaves a
     // message that has the field.
     `UPDATE messages SET body = json_insert(body, '$.parent', json('null'))`,
   ],
   [
-    // The inbox the device shows before the network answers (ADR-0030): one entry per
+    // The inbox the device shows before the network answers: one entry per
     // conversation as JSON, by the microseconds of its last activity, so the store keeps
     // the newest. Where it stands (inbox_seq, epoch, whether whole) and the unread totals
     // are JSON rows of meta, under "inbox" and "unread".

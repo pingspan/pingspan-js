@@ -1,6 +1,6 @@
-// The published docs, read over HTTP for docs_search and docs_read (ADR-0049): the one
-// place tools use `fetch` instead of the SDK (MCP-2), because the docs are not part of the
-// API the SDK wraps. Answers are validated with zod (TS-10) and every failure is a
+// The published docs, read over HTTP for docs_search and docs_read: the one
+// place tools use `fetch` instead of the SDK, because the docs are not part of the
+// API the SDK wraps. Answers are validated with zod and every failure is a
 // DocsError with a fixed reason; no message repeats what the docs host sent.
 import { z } from "zod";
 

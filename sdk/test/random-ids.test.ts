@@ -1,5 +1,5 @@
 // The client makes message and write ids on a runtime without Web Crypto, as React Native
-// is (#502): a send queued while offline gets a UUIDv7 id from the Math.random fallback.
+// is: a send queued while offline gets a UUIDv7 id from the Math.random fallback.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";

@@ -1,4 +1,4 @@
-// The authorization server (ADR-0042): oidc-provider, configured for MCP clients. Public
+// The authorization server: oidc-provider, configured for MCP clients. Public
 // clients only, identified by a client ID metadata document or registered (RFC 7591), the
 // authorization code flow with PKCE, and one resource, the canonical MCP URL (RFC 8707),
 // whose scope, mcp_test or mcp_test_read_only, the access tokens carry. The person signs in and consents
@@ -13,7 +13,7 @@ import type { AskedAccess } from "./tickets.js";
 
 /** Act as an mcp_test key of the connection's test environment, writes included. */
 export const SCOPE = "mcp_test";
-/** Make only the reads of an mcp_test key: the person chose read only (issue #441). */
+/** Make only the reads of an mcp_test key: the person chose read only. */
 export const READ_ONLY_SCOPE = "mcp_test_read_only";
 /**
  * The resource's scopes. A client asks for both, as MCP clients ask for every scope the

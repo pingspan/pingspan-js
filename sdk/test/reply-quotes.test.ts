@@ -1,4 +1,4 @@
-// A reply's quote of its parent (ADR-0081): read from the server's summary, kept current
+// A reply's quote of its parent: read from the server's summary, kept current
 // from the parent's own changes in a conversation's snapshot, kept by the store, and taken
 // from what the device holds for a send still queued.
 import assert from "node:assert/strict";

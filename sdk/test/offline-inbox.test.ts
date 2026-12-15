@@ -1,4 +1,4 @@
-// Unit tests for the inbox and unread totals a store keeps (ADR-0030): a client given the
+// Unit tests for the inbox and unread totals a store keeps: a client given the
 // store again shows them before the network answers, offline too, carries on from the
 // saved inbox_seq while the store holds the whole inbox, and reads it whole again once the
 // store's bound left entries out.

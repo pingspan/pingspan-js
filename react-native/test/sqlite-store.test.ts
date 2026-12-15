@@ -1,4 +1,4 @@
-// Tests of the SQLite store's queries and bounds (ADR-0030), through op-sqlite's Node build,
+// Tests of the SQLite store's queries and bounds, through op-sqlite's Node build,
 // which its docs offer for testing queries on better-sqlite3. That build runs transactions
 // without the native lock; the store runs its own calls one at a time, which one test
 // checks, and the others await each call before the next.

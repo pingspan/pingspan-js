@@ -1,4 +1,4 @@
-// The push token source for React Native Firebase (ADR-0030):
+// The push token source for React Native Firebase:
 // `push: firebaseTokenSource(getMessaging())`. A subpath export, so only apps that use
 // React Native Firebase load it; the library is an optional peer dependency.
 //

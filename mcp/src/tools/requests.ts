@@ -1,4 +1,4 @@
-// request_log_list: a driving adapter over chat.requestLog (ADR-0004, ADR-0048). The log
+// request_log_list: a driving adapter over chat.requestLog. The log
 // is read-only; nothing here writes.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ChatServer, RequestLogEntry } from "@pingspan/sdk/server";
@@ -11,8 +11,8 @@ const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true 
 const LIMIT = 20;
 
 const requestId = z.string().regex(specPattern("RequestId"));
-// Outputs take strings, not enums: PingSpan may add sources and caller types within v1
-// (API-2), and an enum here would fail the tool's output for one this version does not list.
+// Outputs take strings, not enums: PingSpan may add sources and caller types within v1,
+// and an enum here would fail the tool's output for one this version does not list.
 const entryOut = z.object({
   id: z.string().describe("The request id its answer carried."),
   created_at: z.string(),

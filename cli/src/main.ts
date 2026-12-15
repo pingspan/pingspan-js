@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `pingspan` command (ADR-0051).
+// The `pingspan` command.
 import { run } from "./program.js";
 
 process.exitCode = await run(process.argv, {

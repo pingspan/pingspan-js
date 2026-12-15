@@ -1,5 +1,5 @@
-// Unit tests for the hosted server's startup config (SEC-1) and the tickets it shares
-// with the Edge API (ADR-0042). The e2e journey (examples/e2e/mcp-hosted.test.ts) runs the
+// Unit tests for the hosted server's startup config and the tickets it shares
+// with the Edge API. The e2e journey (examples/e2e/mcp-hosted.test.ts) runs the
 // whole sign-in against the compose stack.
 import assert from "node:assert/strict";
 import { test } from "node:test";

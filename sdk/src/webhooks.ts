@@ -1,4 +1,4 @@
-// Verifies the signed requests PingSpan sends to your server (Standard Webhooks, ADR-0005)
+// Verifies the signed requests PingSpan sends to your server (Standard Webhooks)
 // and answers the pre-send moderation hook. Uses Web Crypto only, so it runs wherever
 // fetch's Request and Response do.
 import { ChatError } from "./errors.js";
@@ -186,7 +186,7 @@ export interface ConversationDeletedEvent {
 }
 
 /**
- * A member declined a message request (ADR-0063). The sender is not told; delete the
+ * A member declined a message request. The sender is not told; delete the
  * conversation, block, or refund as your app's rules say. `userId` is who declined.
  */
 export interface ConversationRequestDeclinedEvent {
@@ -279,7 +279,7 @@ export interface AttachmentReleasedEvent {
 }
 
 /**
- * A member opened a new window on a file with a view policy (ADR-0085): their first open
+ * A member opened a new window on a file with a view policy: their first open
  * or a later one. A retry while their links are valid sends nothing.
  */
 export interface AttachmentOpenedEvent {
@@ -299,7 +299,7 @@ export interface AttachmentOpenedEvent {
 }
 
 /**
- * A file with a view policy can no longer be opened (ADR-0085): it `expired`, every member
+ * A file with a view policy can no longer be opened: it `expired`, every member
  * but the sender used their opens (`opens_used`), or its message was `deleted`. New
  * reasons may be added.
  */
@@ -566,8 +566,8 @@ export interface BeforeSendEvent {
   /** The conversation's latest stored messages, oldest first. */
   context: Message[];
   /**
-   * Set while the conversation is a message request another member has not accepted
-   * (ADR-0063), so your hook can apply its own rules to what a request carries, such as
+   * Set while the conversation is a message request another member has not accepted,
+   * so your hook can apply its own rules to what a request carries, such as
    * no attachments: the request's message limit (null for none) and how many messages
    * the conversation holds before this one. Null otherwise, and for an edit.
    */
@@ -684,8 +684,8 @@ export function toBeforeSendEvent(payload: unknown): BeforeSendEvent | null {
 }
 
 /**
- * Who asked for a delete, as your pre-delete hook receives it (ADR-0087). PingSpan may add
- * actor types (API-2): one this SDK version does not know is `unknown`, with the type it
+ * Who asked for a delete, as your pre-delete hook receives it. PingSpan may add
+ * actor types: one this SDK version does not know is `unknown`, with the type it
  * was sent as, so treat it as you would a delete you can't place, never as `system`.
  */
 export type DeleteActor =
@@ -700,7 +700,7 @@ export type DeleteKind = S["DeleteKind"];
 /** What is about to be deleted, as your pre-delete hook receives it. */
 export interface BeforeDeleteEvent {
   timestamp: string;
-  /** PingSpan may add kinds (API-2): keep a branch for one this SDK version does not know. */
+  /** PingSpan may add kinds: keep a branch for one this SDK version does not know. */
   kind: DeleteKind | (string & {});
   actor: DeleteActor;
   /** The conversation of a message, conversation or view_once delete; null for a user. */

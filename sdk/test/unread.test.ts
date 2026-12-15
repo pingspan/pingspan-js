@@ -1,4 +1,4 @@
-// Unit tests for the user's unread totals (ADR-0071): read on start, after a welcome and
+// Unit tests for the user's unread totals: read on start, after a welcome and
 // once after a burst of inbox changes, the same counts object while nothing changed.
 import assert from "node:assert/strict";
 import { test } from "node:test";

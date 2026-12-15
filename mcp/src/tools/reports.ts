@@ -1,4 +1,4 @@
-// reports_list: a driving adapter over chat.reports (ADR-0004).
+// reports_list: a driving adapter over chat.reports.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ChatServer, Report } from "@pingspan/sdk/server";
 import { z } from "zod";

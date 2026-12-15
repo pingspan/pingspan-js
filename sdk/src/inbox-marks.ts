@@ -1,6 +1,6 @@
 // Your reads, unread marks, membership changes (mute, hide, notify mode) and accepts or
-// declines of a message request, shown in the inbox before the server confirms them
-// (ADR-0058). Each is a queued write (ADR-0030); while it waits, and until the
+// declines of a message request, shown in the inbox before the server confirms them.
+// Each is a queued write; while it waits, and until the
 // inbox holds an entry that shows it, the inbox shows your own member as the server will
 // make it, and the unread totals count it. A mark the server refused leaves the queue and
 // the inbox shows the entry as the server holds it again.

@@ -10,7 +10,7 @@ import { failLocal, ok } from "../result.js";
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
 const OPENAPI_URI = "pingspan://openapi.json";
 
-// A docs failure as a tool error: fixed text (MCP-6), with the way forward. `index` is the
+// A docs failure as a tool error: fixed text, with the way forward. `index` is the
 // configured docs' llms.txt, so the way forward names the host this server reads.
 const docsFailures = (
   index: string,

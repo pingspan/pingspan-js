@@ -1,4 +1,4 @@
-// Background sync (#1113) against a stand-in client: a run connects, catches the inbox,
+// Background sync against a stand-in client: a run connects, catches the inbox,
 // the unread totals and a pushed conversation up, waits for the queued writes and
 // disconnects, within its time; a client someone else connected is left as it is; the
 // scheduled run goes through the task port, and the Expo adapter maps it.

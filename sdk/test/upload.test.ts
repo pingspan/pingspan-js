@@ -1,4 +1,4 @@
-// Uploads to managed storage (ADR-0050): createFile, a PUT of the bytes to the presigned
+// Uploads to managed storage: createFile, a PUT of the bytes to the presigned
 // URL with its headers, then completeFile, against a stand-in API and object store.
 import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";

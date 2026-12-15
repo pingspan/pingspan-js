@@ -157,7 +157,7 @@ export class FakeApi {
     };
   }
 
-  /** The command line's sign-in operations (ADR-0052); true when it answered. */
+  /** The command line's sign-in operations; true when it answered. */
   #commandLine(
     req: IncomingMessage,
     path: string,
@@ -200,7 +200,7 @@ export class FakeApi {
     const environment = (id: string, mode: string) => ({ id, mode, state: "active" });
     if (route === "GET /cli/account")
       send(200, {
-        person: { id: randomUUID(), email: "otavio@matchbox.app", created_at: now() },
+        person: { id: randomUUID(), email: "dev@example.com", created_at: now() },
         organizations: [
           {
             id: randomUUID(),
@@ -238,7 +238,7 @@ export class FakeApi {
         ],
         session: {
           id: randomUUID(),
-          computer_name: "otavio-mbp",
+          computer_name: "dev-laptop",
           platform: "macos",
           live_allowed: this.signIn.live,
           created_at: now(),

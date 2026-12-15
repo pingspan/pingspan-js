@@ -1113,7 +1113,7 @@ export interface paths {
          * Replace an attachment's labels (secret key only)
          * @description Replaces the labels of one attachment of a message with `labels`, your app's own
          *     names such as `nudity`, `spoiler` or `unreviewed`, for your apps to act on: blur
-         *     the file, hide it behind a tap or leave it out of a preview (ADR-0062). PingSpan
+         *     the file, hide it behind a tap or leave it out of a preview. PingSpan
          *     gives labels no meaning. Use it when a check of the file finishes after the send;
          *     the pre-send hook sets labels at the send with `attachment_labels`. An empty list
          *     removes them all.
@@ -1151,7 +1151,7 @@ export interface paths {
         /**
          * Open an attachment that has a view policy
          * @description Gives the caller the links of one attachment of a message, for an attachment
-         *     whose `view` withholds them in every read (ADR-0085). A member's first call opens
+         *     whose `view` withholds them in every read. A member's first call opens
          *     a window of the policy's `open_seconds`; calls while its links are valid are free,
          *     so a retry or a slow network costs nothing, and return links that end at the same
          *     time. A call after that opens the next window while the member has opens left, and
@@ -1189,8 +1189,8 @@ export interface paths {
         post?: never;
         /**
          * Remove a message's link preview
-         * @description Removes the message's link preview, such as when its sender closes a wrong one
-         *     (ADR-0068). A user token removes it only from its user's own messages; a secret
+         * @description Removes the message's link preview, such as when its sender closes a wrong one.
+         *     A user token removes it only from its user's own messages; a secret
          *     key from any message. It is not an edit: it asks no hook, leaves `edited_at` as it
          *     is, and works at any time on a message that is not deleted (409
          *     message_deleted). A preview still being fetched is not added later, and an edit
@@ -1374,8 +1374,8 @@ export interface paths {
         };
         /**
          * Preview a link before sending it
-         * @description The preview of an https page, for a composer to show while the user writes
-         *     (ADR-0068). PingSpan fetches the page itself, so the user's device never contacts
+         * @description The preview of an https page, for a composer to show while the user writes.
+         *     PingSpan fetches the page itself, so the user's device never contacts
          *     the site, and keeps what it read for 24 hours (1 hour when the page gave nothing),
          *     so the send that follows uses it at once. Each of the page's and its image's
          *     fetches takes at most 5 seconds, so a lookup that fetches both answers within
@@ -1475,7 +1475,7 @@ export interface paths {
         /**
          * List the media services whose files messages can name (secret key only)
          * @description The Cloudflare Images and Stream accounts the environment has keys for, so a send
-         *     can attach their files by id and PingSpan signs their links (ADR-0084). Secrets are
+         *     can attach their files by id and PingSpan signs their links. Secrets are
          *     never returned.
          */
         get: operations["listMediaServices"];
@@ -1765,7 +1765,7 @@ export interface paths {
         /**
          * The request log, newest first (secret key only)
          * @description One entry for each API request the environment's secret keys, user tokens and
-         *     agents made, and for each socket frame that failed, kept 30 days (ADR-0048). The
+         *     agents made, and for each socket frame that failed, kept 30 days. The
          *     dashboard's own requests are left out, and so are requests refused before their
          *     credential named an environment. No body is kept: an entry has the request's
          *     method, path, status, error, duration and caller, never message text, tokens or
@@ -2301,7 +2301,7 @@ export interface paths {
          *     once. The socket gets every event written while it is open, signed as webhooks
          *     are, and nothing is stored or retried for it. A socket stays open 5 minutes, as long as a
          *     command line environment token lives, and
-         *     an environment has at most 10 open on each server (ADR-0057). It changes nothing,
+         *     an environment has at most 10 open on each server. It changes nothing,
          *     so it takes no Idempotency-Key: a retry answers another ticket, and each works
          *     until it expires.
          */
@@ -2521,7 +2521,7 @@ export interface paths {
         };
         /**
          * List the coding agents connected to this test environment (secret key only)
-         * @description The live agent connections of the caller's environment (ADR-0042), newest first,
+         * @description The live agent connections of the caller's environment, newest first,
          *     a page at a time. A dashboard environment token of an owner or admin sees
          *     everyone's connections, one of a developer only their own; a secret key sees them
          *     all. Only test environments have any. Read the next page with `next_cursor`. End
@@ -2883,7 +2883,7 @@ export interface paths {
         /**
          * Connect a coding agent to one test environment (dashboard session only)
          * @description The hosted MCP server's consent page calls this when the signed-in person allows an
-         *     agent (ADR-0042). `interaction` is the ticket the MCP server sent the browser to the
+         *     agent. `interaction` is the ticket the MCP server sent the browser to the
          *     page with; it names the sign-in in progress and the agent. The environment must be
          *     a test environment of one of the person's organizations, where their role is
          *     owner, admin or developer. The agent then acts in it as an `mcp_test` key for 30
@@ -2937,7 +2937,7 @@ export interface paths {
         put?: never;
         /**
          * Start signing the command line in with a device code (no credential)
-         * @description The command line's device authorization request (RFC 8628, ADR-0052). Show
+         * @description The command line's device authorization request (RFC 8628). Show
          *     `user_code` and open `verification_uri_complete`, where the person signs in to the
          *     dashboard, compares the code and allows the command line; then poll
          *     createCliSession with `device_code` every `interval` seconds until it answers a
@@ -3194,7 +3194,7 @@ export interface paths {
         /**
          * Rename an organization, or switch the command line on live (dashboard session only)
          * @description Changes the fields sent: `name`, and `cli_live`, whether the command line may reach
-         *     the organization's live environments (ADR-0052). Only the organization's owners
+         *     the organization's live environments. Only the organization's owners
          *     may; everyone else gets `forbidden`. Its members see the new name at once, and
          *     invitations show it on their link page. Turning `cli_live` off refuses live to
          *     every signed-in computer at its next request. No organization is changed while it
@@ -4012,7 +4012,7 @@ export interface webhooks {
         /**
          * A member opened an attachment that has a view policy, sent to your webhook endpoints
          * @description Sent each time a member opens a new window on an attachment with a view policy
-         *     through openAttachment (ADR-0085): their first open and each later one. A call
+         *     through openAttachment: their first open and each later one. A call
          *     while their links are still valid opens nothing and sends nothing. The message
          *     itself reaches your endpoints as message.updated with view.opened_by. A secret
          *     key's call opens nothing.
@@ -4040,10 +4040,10 @@ export interface webhooks {
         put?: never;
         /**
          * An attachment with a view policy can no longer be opened, sent to your webhook endpoints
-         * @description Sent once per attachment when its view closes (ADR-0085): `expired` once its
+         * @description Sent once per attachment when its view closes: `expired` once its
          *     expires_at passed, `opens_used` once every member at the send except the sender
          *     has used max_opens, in either case once the links of the members' last opens
-         *     ended, so a retry still gets them; `deleted` when its message is deleted. New reasons may be added (API-2). The message reaches your
+         *     ended, so a retry still gets them; `deleted` when its message is deleted. New reasons may be added. The message reaches your
          *     endpoints as message.updated with view.state closed, except a deleted one, which
          *     comes as message.deleted.
          *
@@ -4225,7 +4225,7 @@ export interface components {
         SignUpRequest: {
             email: components["schemas"]["Email"];
             /**
-             * @description The sign-in of a coding agent that waits for this account (ADR-0042). The
+             * @description The sign-in of a coding agent that waits for this account. The
              *     verification link then carries it, so whoever verifies the address, in any
              *     browser, goes on to the consent page while the sign-in lasts. A ticket that
              *     does not check out answers 400 `invalid_interaction`.
@@ -4299,12 +4299,12 @@ export interface components {
          */
         UpdateOrganizationRequest: {
             name?: string;
-            /** @description Whether the command line may reach the organization's live environments (ADR-0052); owners only. */
+            /** @description Whether the command line may reach the organization's live environments; owners only. */
             cli_live?: boolean;
         };
         /**
          * @example {
-         *       "computer_name": "otavio-mbp",
+         *       "computer_name": "dev-laptop",
          *       "platform": "macos"
          *     }
          */
@@ -4314,7 +4314,7 @@ export interface components {
             platform: components["schemas"]["CliPlatform"];
         };
         /**
-         * @description The operating system the command line runs on. More may be added (API-2).
+         * @description The operating system the command line runs on. More may be added.
          * @enum {string}
          */
         CliPlatform: "macos" | "linux" | "windows" | "other";
@@ -4445,7 +4445,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
-            /** @description Whether the command line may reach the organization's live environments (ADR-0052), as its owners set it with updateOrganization. */
+            /** @description Whether the command line may reach the organization's live environments, as its owners set it with updateOrganization. */
             cli_live: boolean;
             /** @description The signed-in person's role in the organization. */
             role: components["schemas"]["OrganizationRole"];
@@ -4601,7 +4601,7 @@ export interface components {
          *     everything, including making or removing owners. `admin`: every environment
          *     operation (`full`) and the team, except owners. `developer`: every environment
          *     operation in test environments, reads (`read_only`) in live ones. `viewer`: reads
-         *     (`read_only`) in every environment. More roles may be added (API-2).
+         *     (`read_only`) in every environment. More roles may be added.
          * @enum {string}
          */
         OrganizationRole: "owner" | "admin" | "developer" | "viewer";
@@ -5088,8 +5088,8 @@ export interface components {
         /**
          * @description Whether PingSpan previews the first https link in a message's text: it fetches the
          *     page itself, so the members' devices never contact the site, and adds the page's
-         *     title, description, site name and image to the message as `link_preview`
-         *     (ADR-0068). A new environment has it on. A change applies to messages sent or
+         *     title, description, site name and image to the message as `link_preview`.
+         *     A new environment has it on. A change applies to messages sent or
          *     edited after it.
          */
         LinkPreviews: boolean;
@@ -5174,7 +5174,7 @@ export interface components {
          */
         ReportRetentionDays: number;
         /**
-         * @description How a message's sender reads their own files that have a view policy (ADR-0085):
+         * @description How a message's sender reads their own files that have a view policy:
          *     member, the default, opens them as every member does; full gives the sender their
          *     links in every read.
          * @enum {string}
@@ -5335,7 +5335,7 @@ export interface components {
         /**
          * @description What the flags mean together: `deactivated` when the user is deactivated (shadow
          *     banned or not), `shadow_banned` when only shadow banned, `active` otherwise. New
-         *     values may be added (API-2).
+         *     values may be added.
          * @enum {string}
          */
         UserStatus: "active" | "shadow_banned" | "deactivated";
@@ -5511,7 +5511,7 @@ export interface components {
         /**
          * @description `accepted`: the member is in the conversation. `pending`: a message request waits
          *     for them to accept. `declined`: they declined it; the sender is not told. New values
-         *     may be added (API-2).
+         *     may be added.
          * @enum {string}
          */
         MemberStatus: "accepted" | "pending" | "declined";
@@ -6132,8 +6132,8 @@ export interface components {
         };
         /**
          * @description The `d` of a chat.v1 `presence_switched` frame, which the server sends to every
-         *     open socket of an environment when updateEnvironment switches `presence_enabled`
-         *     (ADR-0047). Off, the socket follows no one and its client drops the presence it
+         *     open socket of an environment when updateEnvironment switches `presence_enabled`.
+         *     Off, the socket follows no one and its client drops the presence it
          *     shows; on, the client sends `presence_sub` again.
          * @example {
          *       "enabled": false
@@ -6151,7 +6151,7 @@ export interface components {
          *     (4009) when the user opened more sessions on one server than its limit (20 by
          *     default) and this was the oldest, and `server_restart` (1012) when the server is
          *     shutting down. The wait is drawn at random, so clients closed together come back
-         *     spread out. New reasons may be added (API-2); a client treats an unknown one as
+         *     spread out. New reasons may be added; a client treats an unknown one as
          *     `server_restart`.
          * @example {
          *       "reason": "server_restart",
@@ -6164,7 +6164,7 @@ export interface components {
             retry_after_ms: number;
         };
         /**
-         * @description A long-poll session of the chat.v1 protocol (ADR-0070), for networks that block
+         * @description A long-poll session of the chat.v1 protocol, for networks that block
          *     WebSockets. `POST /v1/realtime` on the API host, with the user token as
          *     `Authorization: Bearer <token>`, opens one and answers 201 with this. The session
          *     then speaks chat.v1 as a socket does, with the same frames, limits and close codes:
@@ -6190,7 +6190,7 @@ export interface components {
         /**
          * @description The body of `POST /v1/realtime/{session_id}`: client frames of chat.v1, in order, as
          *     a socket would send them one by one. Each frame takes a token from the session's
-         *     frame bucket (ADR-0032), and replies come back through polls.
+         *     frame bucket, and replies come back through polls.
          * @example {
          *       "frames": [
          *         {
@@ -6318,7 +6318,7 @@ export interface components {
         });
         /**
          * @description Withholds the file's links from every member's read: each member opens it with
-         *     openAttachment, in a window from their first open (ADR-0085). For managed files and
+         *     openAttachment, in a window from their first open. For managed files and
          *     Cloudflare Images or Stream files; a file in your own storage fails with 422
          *     view_policy_not_supported. The pre-send hook sees the policy and may label the file,
          *     but not change the policy.
@@ -6353,7 +6353,7 @@ export interface components {
              */
             expires_at: string | null;
             /**
-             * @description closed once nobody may open it again. New values may be added (API-2).
+             * @description closed once nobody may open it again. New values may be added.
              * @enum {string}
              */
             state: "open" | "closed";
@@ -6411,8 +6411,7 @@ export interface components {
              * @description Where the file lives. external is your own storage, sent by reference; managed is
              *     a file uploaded with createFile, whose url and thumbnail_url are signed links;
              *     cloudflare_images and cloudflare_stream are files in your own media service,
-             *     named by key, whose links PingSpan signs (ADR-0084). New values may be added
-             *     (API-2).
+             *     named by key, whose links PingSpan signs. New values may be added.
              * @enum {string}
              */
             storage: "external" | "managed" | "cloudflare_images" | "cloudflare_stream";
@@ -6423,7 +6422,7 @@ export interface components {
             /**
              * @description The key the send gave: an external file's key in your storage, or a media
              *     service file's id there. Null when the send gave none, and in a member's read of
-             *     a media service file whose view policy withholds its links (ADR-0085), so the id
+             *     a media service file whose view policy withholds its links, so the id
              *     cannot be used to build a link.
              */
             key: string | null;
@@ -6467,10 +6466,10 @@ export interface components {
              * @description Your app's labels for the file, such as `nudity` or `spoiler`, set by the
              *     pre-send hook's `attachment_labels` or by setAttachmentLabels; empty when it
              *     has none. PingSpan gives them no meaning: your app decides what each does,
-             *     such as blurring the file until it is tapped (ADR-0062).
+             *     such as blurring the file until it is tapped.
              */
             labels: components["schemas"]["AttachmentLabels"];
-            /** @description Present when the file has a view policy (ADR-0085); absent otherwise. */
+            /** @description Present when the file has a view policy; absent otherwise. */
             view?: components["schemas"]["AttachmentView"];
         };
         /**
@@ -6645,7 +6644,7 @@ export interface components {
         };
         /**
          * @description What a web page says about itself, read by PingSpan from its Open Graph tags, then
-         *     its Twitter card, then its title and description (ADR-0068). PingSpan fetched the
+         *     its Twitter card, then its title and description. PingSpan fetched the
          *     page, so the user's device never contacted the site.
          */
         LinkPreview: {
@@ -6766,7 +6765,7 @@ export interface components {
              */
             version: number;
             /**
-             * @description The change that replaced it. New values may be added (API-2).
+             * @description The change that replaced it. New values may be added.
              * @enum {string}
              */
             change: "edited" | "deleted";
@@ -6792,7 +6791,7 @@ export interface components {
             /** @description Pass as `cursor` to read the next page; null on the last page. */
             next_cursor: string | null;
         };
-        /** @description One thing the user wrote. New types may be added (API-2); skip one you do not know. */
+        /** @description One thing the user wrote. New types may be added; skip one you do not know. */
         UserExportItem: components["schemas"]["ExportedConversation"] | components["schemas"]["ExportedMessage"] | components["schemas"]["ExportedReaction"] | components["schemas"]["ExportedReport"] | components["schemas"]["ExportedBlock"] | components["schemas"]["ExportedMessageVersion"];
         ExportedConversation: {
             /**
@@ -6887,7 +6886,7 @@ export interface components {
              * @description What the push was for. `message`: a new message. `test`: a test push.
              *     `read`: the silent push a member's read sends to their devices that show a
              *     push for the conversation, so the app removes it there. New values may be
-             *     added (API-2).
+             *     added.
              * @enum {string}
              */
             kind: "message" | "test" | "read";
@@ -6922,7 +6921,7 @@ export interface components {
              *     `blocked`, `hidden_message`, `shown` when the device showed the message in
              *     the foreground, `late` when the message was too old to push, `gone` when a
              *     retry found the device, its member, the message or its conversation removed
-             *     since the try before). New values may be added (API-2).
+             *     since the try before). New values may be added.
              * @enum {string}
              */
             outcome: "sending" | "sent" | "skipped" | "retrying" | "dropped" | "rejected" | "invalid_token";
@@ -6954,14 +6953,14 @@ export interface components {
         /** @description An operation's operationId in this document, such as sendMessage. */
         OperationId: string;
         /**
-         * @description `http`: a request to the REST API. `socket`: a frame on a user's socket. New values may be added (API-2).
+         * @description `http`: a request to the REST API. `socket`: a frame on a user's socket. New values may be added.
          * @enum {string}
          */
         RequestSource: "http" | "socket";
         /**
          * @description `secret_key`: your server, with a secret key. `user`: an app user, with a user
          *     token or on their socket. `agent`: a coding agent through the MCP server. `cli`:
-         *     the PingSpan command line, signed in by a person. New values may be added (API-2).
+         *     the PingSpan command line, signed in by a person. New values may be added.
          * @enum {string}
          */
         RequestCallerType: "secret_key" | "user" | "agent" | "cli";
@@ -7156,7 +7155,7 @@ export interface components {
             version: number;
             /**
              * @description The message's latest change; a reaction added or removed is `message.updated`.
-             *     New kinds are added over time (API-2): skip one
+             *     New kinds are added over time: skip one
              *     you do not know.
              * @enum {string}
              */
@@ -7349,7 +7348,7 @@ export interface components {
          *     rewrite stores your text instead (moderation rewritten). shadow stores it and
          *     delivers it only to the sender (moderation shadowed). allow, rewrite and shadow may
          *     also label attachments with `attachment_labels`, for your apps to blur or hide
-         *     them (ADR-0062). Lengths count Unicode code points. An answer that matches none of
+         *     them. Lengths count Unicode code points. An answer that matches none of
          *     these is not a decision, and the hook's fail mode applies.
          * @example {
          *       "action": "allow"
@@ -7475,7 +7474,7 @@ export interface components {
          * @description What is about to be removed: one message, a whole conversation, a user and
          *     everything they wrote (deleteUser), or the closed view-once or timed files of one
          *     message (`attachment_ids`), which PingSpan releases on its own schedule. New values
-         *     may be added (API-2).
+         *     may be added.
          * @enum {string}
          */
         DeleteKind: "message" | "conversation" | "user" | "view_once";
@@ -7505,8 +7504,7 @@ export interface components {
          *     set), or your server (`type` server), through a secret key (`via` secret_key), the
          *     dashboard (`via` dashboard), the command line (`via` cli) or a coding agent's MCP
          *     connection or mcp_test key (`via` agent); or PingSpan itself (`type` system), for a
-         *     removal it schedules, such as a view-once file's release. New values may be added
-         *     (API-2).
+         *     removal it schedules, such as a view-once file's release. New values may be added.
          */
         DeleteActor: {
             /** @enum {string} */
@@ -7560,7 +7558,7 @@ export interface components {
             reason?: string;
         };
         /**
-         * @description An event type. New types are added over time (API-2): in an answer, treat one you
+         * @description An event type. New types are added over time: in an answer, treat one you
          *     do not know as any other event.
          * @enum {string}
          */
@@ -7770,7 +7768,7 @@ export interface components {
         /** @description Your name for the provider, unique in the environment, such as `ios` or `android-beta`. */
         PushProviderName: string;
         /**
-         * @description The push service. New platforms may be added (API-2).
+         * @description The push service. New platforms may be added.
          * @enum {string}
          */
         PushPlatform: "apns" | "fcm";
@@ -7849,7 +7847,7 @@ export interface components {
             fcm?: components["schemas"]["FcmCredentials"];
         };
         /**
-         * @description A media service whose files messages can name by id (ADR-0084).
+         * @description A media service whose files messages can name by id.
          * @enum {string}
          */
         MediaServiceName: "cloudflare_images" | "cloudflare_stream";
@@ -7935,7 +7933,7 @@ export interface components {
             held_until: string | null;
         };
         /**
-         * @description A Cloudflare Images or Stream file's state in your service (issue #1079). An
+         * @description A Cloudflare Images or Stream file's state in your service. An
          *     attachment has it only while its file is `processing` or `failed`: it then has no
          *     links (`url` and `thumbnail_url` empty, `expires_at` null), so apps draw a
          *     placeholder, and openAttachment answers 409 `attachment_not_ready`. Once your
@@ -8093,13 +8091,12 @@ export interface components {
         };
         /**
          * @description Where your bucket is: `s3` for Amazon S3 (through a role), `r2` for Cloudflare R2,
-         *     `gcs` for Google Cloud Storage (through its S3-compatible XML API, with an HMAC key). New stores are added over time
-         *     (API-2).
+         *     `gcs` for Google Cloud Storage (through its S3-compatible XML API, with an HMAC key). New stores are added over time.
          * @enum {string}
          */
         StorageStore: "s3" | "r2" | "gcs";
         /**
-         * @description Why the bucket refused PingSpan. New reasons are added over time (API-2).
+         * @description Why the bucket refused PingSpan. New reasons are added over time.
          * @enum {string}
          */
         StorageFailingReason: "access_denied" | "bucket_not_found" | "invalid_credentials";
@@ -8109,7 +8106,7 @@ export interface components {
         };
         StorageWarning: {
             /**
-             * @description `noncurrent_versions_kept`: the bucket keeps old versions of objects and no lifecycle rule expires them. New codes are added over time (API-2).
+             * @description `noncurrent_versions_kept`: the bucket keeps old versions of objects and no lifecycle rule expires them. New codes are added over time.
              * @enum {string}
              */
             code: "noncurrent_versions_kept";
@@ -8146,7 +8143,7 @@ export interface components {
             /**
              * @description `active` while new files go to the bucket; `failing` while the bucket refuses
              *     PingSpan (`failing_reason`), until a call succeeds or you connect it again. New
-             *     states are added over time (API-2).
+             *     states are added over time.
              * @enum {string}
              */
             state: "active" | "failing";
@@ -8279,7 +8276,7 @@ export interface components {
          */
         StorageBrowserOrigin: string;
         /**
-         * @description Counts by PushLogEntry outcome. A new outcome adds a field (API-2).
+         * @description Counts by PushLogEntry outcome. A new outcome adds a field.
          * @example {
          *       "since": "2026-12-06T14:02:24Z",
          *       "sending": 2,
@@ -8313,7 +8310,7 @@ export interface components {
          *     previews, whose template may not use `sender.name`, `sender.image_url`,
          *     `message.text` or `message.preview`; `message_request` for a new message in a
          *     message request the user has not accepted (a user who hides previews gets
-         *     `message_hidden` instead). New kinds may be added (API-2).
+         *     `message_hidden` instead). New kinds may be added.
          * @enum {string}
          */
         PushTemplateKind: "message" | "message_hidden" | "message_request";
@@ -9335,7 +9332,7 @@ export interface components {
                 attachments: {
                     id: string;
                     /**
-                     * @description Where the file is. New values may be added (API-2).
+                     * @description Where the file is. New values may be added.
                      * @enum {string}
                      */
                     storage: "external" | "cloudflare_images" | "cloudflare_stream";
@@ -9415,7 +9412,7 @@ export interface components {
                 message_id: string;
                 attachment_id: string;
                 /**
-                 * @description Why it closed. New values may be added (API-2).
+                 * @description Why it closed. New values may be added.
                  * @enum {string}
                  */
                 reason: "expired" | "opens_used" | "deleted";

@@ -1,5 +1,5 @@
 // files_create, files_complete and, on the local server only, files_upload: driving
-// adapters over chat.files (ADR-0004, ADR-0050). An agent's bytes never pass through the
+// adapters over chat.files. An agent's bytes never pass through the
 // tool call: files_create answers a signed URL its shell PUTs them to, and the local server
 // reads a path on the agent's own machine.
 import { readFile, realpath, stat } from "node:fs/promises";

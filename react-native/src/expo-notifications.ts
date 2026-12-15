@@ -1,4 +1,4 @@
-// The notifications adapter for expo-notifications (ADR-0030): `applyReadPush(data,
+// The notifications adapter for expo-notifications: `applyReadPush(data,
 // expoNotifications(Notifications))`, with `import * as Notifications from
 // "expo-notifications"`. Typed by the calls it makes, so the package takes no dependency
 // on Expo.

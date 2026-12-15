@@ -1,8 +1,9 @@
 // push_templates_list, push_templates_preview, devices_list, devices_test_push, push_log_list,
 // push_settings_get and push_settings_update: driving adapters over chat.pushTemplates,
-// chat.devices, chat.pushLog and chat.pushSettings (ADR-0004, ADR-0018). Saving templates and providers
-// and registering or removing devices are left to the tenant's own server and app (MCP-3:
-// no deletes); a test push removes a device only as a real push would, when its token is dead.
+// chat.devices, chat.pushLog and chat.pushSettings. Saving templates and providers
+// and registering or removing devices are left to the tenant's own server and app: the
+// MCP server deletes nothing; a test push removes a device only as a real push
+// would, when its token is dead.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ChatServer, PushLogEntry, PushSettings } from "@pingspan/sdk/server";
 import { z } from "zod";
@@ -19,8 +20,8 @@ const kind = z
     "message, message_hidden for a recipient who hides previews, or message_request for a message request they have not accepted.",
   );
 const platform = z.enum(["apns", "fcm"]);
-// Outputs take strings, not enums: PingSpan may add kinds, platforms and sources within v1
-// (API-2), and an enum here would fail the tool's output for one this version does not list.
+// Outputs take strings, not enums: PingSpan may add kinds, platforms and sources within v1,
+// and an enum here would fail the tool's output for one this version does not list.
 const kindOut = z
   .string()
   .describe("message, message_hidden, message_request, or a kind added later.");
@@ -31,7 +32,7 @@ const locale = z
   .max(specNumber("Locale", "maxLength"))
   .regex(specPattern("Locale"))
   .describe("A BCP 47 language tag in canonical case, such as en, pt-BR or zh-Hant.");
-// notify is a string, not an enum, for a level added later (API-2).
+// notify is a string, not an enum, for a level added later.
 const settingsOut = {
   user_id: z.string(),
   hide_previews: z.boolean(),
@@ -367,7 +368,7 @@ export function registerPushTools(server: McpServer, chat: ChatServer): void {
 }
 
 // What each test push outcome means, with the next step. A test push is never retried, so
-// it does not end at `retrying`; an outcome added later gets the last line (API-2).
+// it does not end at `retrying`; an outcome added later gets the last line.
 const TEST_PUSH_SUMMARIES = new Map<string, string>([
   ["sent", "The provider took the test push; check that it shows on the device."],
   [

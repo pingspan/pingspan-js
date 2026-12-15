@@ -1,4 +1,4 @@
-// Tests of the store key helpers (#350): the random raw key, made once and kept through the
+// Tests of the store key helpers: the random raw key, made once and kept through the
 // adapters' libraries, here stand-ins typed as the adapters call them.
 import assert from "node:assert/strict";
 import { test } from "node:test";

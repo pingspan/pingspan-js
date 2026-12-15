@@ -146,7 +146,7 @@ const keyed = (opts?: WriteOptions): RequestPolicy => {
   return { headers: { "Idempotency-Key": key }, keyGenerated: opts?.idempotencyKey === undefined };
 };
 
-/** How a send from your server is delivered (ADR-0065, ADR-0068). */
+/** How a send from your server is delivered. */
 export interface DeliveryOptions {
   /** Adds the message to no member's unread or mention count. It still pushes. */
   silent?: boolean;
@@ -154,7 +154,7 @@ export interface DeliveryOptions {
   skipPush?: boolean;
   /**
    * Gives the message no link preview, as when the user dismissed the one their composer
-   * showed (ADR-0068).
+   * showed.
    */
   skipLinkPreview?: boolean;
 }
@@ -231,7 +231,7 @@ export class ChatServer {
     },
 
     /**
-     * A user's unread totals (ADR-0071): unread messages, unread conversations (one marked
+     * A user's unread totals: unread messages, unread conversations (one marked
      * unread included) and unread mentions, over the conversations their inbox shows and
      * they have not muted, as their pushes count them.
      */
@@ -426,7 +426,7 @@ export class ChatServer {
     },
   };
 
-  /** Each user's presence settings (ADR-0047). */
+  /** Each user's presence settings. */
   readonly presenceSettings = {
     get: async (userId: string): Promise<PresenceSettings> => {
       const { data } = await request<S["PresenceSettings"]>(
@@ -893,7 +893,7 @@ export class ChatServer {
     },
 
     /**
-     * The preview of an https page (ADR-0068), as a composer shows it before the send.
+     * The preview of an https page, as a composer shows it before the send.
      * PingSpan fetches the page, keeps what it read for 24 hours (1 hour when the page gave
      * nothing), and a send of the link within that time starts with the preview. Null when
      * the page gave nothing to show or could not be fetched, or the environment has link
@@ -981,7 +981,7 @@ export class ChatServer {
 
     /**
      * Reads the links of one attachment, for a file whose `view` withholds them from
-     * members (ADR-0085). The server opens no window and counts no open; a file released
+     * members. The server opens no window and counts no open; a file released
      * after its report days answers an empty `url`.
      */
     openAttachment: async (
@@ -1121,7 +1121,7 @@ export class ChatServer {
 
     beforeDelete: {
       /**
-       * Create or replace the pre-delete hook (ADR-0087). The first create returns the
+       * Create or replace the pre-delete hook. The first create returns the
        * `whsec_` secret that signs its requests, once; a replace keeps the secret. A
        * network failure is not retried: it fails with `outcome_unknown`, whose message
        * says how to recover.
@@ -1241,7 +1241,7 @@ export class ChatServer {
       opts?: WriteOptions,
     ): Promise<WebhookEndpoint> => {
       // Field by field, like the other updates: a spread WebhookEndpoint carries fields
-      // the API refuses (API-5).
+      // the API refuses.
       const body: S["UpdateWebhookEndpointRequest"] = {
         url: e.url,
         events: e.events,
@@ -1585,7 +1585,7 @@ export class ChatServer {
   };
 
   /**
-   * Files uploaded to PingSpan's storage (managed attachments, ADR-0050), to send in a
+   * Files uploaded to PingSpan's storage (managed attachments), to send in a
    * message as `attachments: [{ fileId }]`. A secret key's file belongs to no user: only a
    * send by your server attaches it. A file no message attaches within an hour is removed.
    */
@@ -1618,7 +1618,7 @@ export class ChatServer {
   };
 
   /**
-   * The environment's bucket for managed files (ADR-0056). Without one, files go to
+   * The environment's bucket for managed files. Without one, files go to
    * PingSpan's store. Connecting needs the Pro plan or higher.
    */
   readonly storageConnection = {
@@ -1672,7 +1672,7 @@ export class ChatServer {
 
   /**
    * The keys PingSpan signs your own Cloudflare Images and Stream files' links with, so
-   * messages can attach them by id (ADR-0084). PingSpan holds no token that writes to the
+   * messages can attach them by id. PingSpan holds no token that writes to the
    * service, and calls it only to check keys with a `testKey`. Setting keys needs the Pro
    * plan or higher.
    */
@@ -1724,8 +1724,8 @@ export class ChatServer {
 
   /**
    * Files in your own Cloudflare Images or Stream account: whether a message still uses
-   * one (issue #1080), and their registration to the users who uploaded them (issue
-   * #1078). With the environment's `mediaFilesRequireOwner` on, a user token's send may
+   * one, and their registration to the users who uploaded them.
+   * With the environment's `mediaFilesRequireOwner` on, a user token's send may
    * name only a file registered to that user, once within 24 hours.
    */
   readonly mediaFiles = {
@@ -1970,8 +1970,8 @@ export class ChatServer {
 
     /**
      * Save the payload for a kind and platform: the environment's, or with `provider` an
-     * override for that provider, and with `locale` the one for users of that language
-     * (ADR-0069). PingSpan checks it first and refuses one that cannot render with
+     * override for that provider, and with `locale` the one for users of that language.
+     * PingSpan checks it first and refuses one that cannot render with
      * `invalid_push_template`, and a 51st locale with `too_many_push_locales`.
      */
     put: async (t: {

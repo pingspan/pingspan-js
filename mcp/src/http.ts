@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Composition root of the hosted MCP server (ARCH-7, ADR-0042): reads the config, opens
+// Composition root of the hosted MCP server: reads the config, opens
 // the database pool, builds the authorization server and the HTTP app, serves it, and
-// removes expired authorization records every hour. It logs JSON lines to stderr (MCP-8,
-// ADR-0078).
+// removes expired authorization records every hour. It logs JSON lines to stderr.
 import type { EventEmitter } from "node:events";
 import pg from "pg";
 import { ConfigError } from "./config.js";
@@ -14,7 +13,7 @@ import { createProvider } from "./http/provider.js";
 import { Tickets } from "./http/tickets.js";
 
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
-// Rows one cleanup statement removes, so no statement runs long (DB-8).
+// Rows one cleanup statement removes, so no statement runs long.
 const CLEANUP_BATCH = 1000;
 
 const log = createLog();

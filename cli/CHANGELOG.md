@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.8 (2026-12-15)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @pingspan/sdk bumped to 0.8.2
+
 ## 0.3.7 (2026-12-15)
 
 

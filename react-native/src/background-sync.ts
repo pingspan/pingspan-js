@@ -1,4 +1,4 @@
-// Background sync (ADR-0030, #1113): the work an app does when the system wakes it in the
+// Background sync: the work an app does when the system wakes it in the
 // background, from a push or on a schedule. It catches the inbox, the unread totals and a
 // pushed conversation up into the store, and sends the writes the user queued offline,
 // within the few seconds the platform allows, so the app opens current and what the user

@@ -3,7 +3,7 @@
   "name": "dev.pingspan/mcp",
   "title": "PingSpan",
   "description": "Build and test a PingSpan chat integration: users, conversations, messages, tokens and docs.",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "websiteUrl": "https://pingspan.dev/docs/build-with-ai/hosted-mcp-server/",
   "repository": {
     "url": "https://github.com/pingspan/pingspan-js",
@@ -30,7 +30,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@pingspan/mcp",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

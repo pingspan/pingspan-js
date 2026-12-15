@@ -1,4 +1,4 @@
-// Unit test for the tools a read-only agent connection gets (issue #441): only those
+// Unit test for the tools a read-only agent connection gets: only those
 // marked readOnlyHint, and every tool for a read-and-write caller.
 import assert from "node:assert/strict";
 import { test } from "node:test";

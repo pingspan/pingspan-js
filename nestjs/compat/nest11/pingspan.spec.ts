@@ -1,6 +1,5 @@
 // A CommonJS Nest 11 app's Jest 29 test, compiled by ts-jest: it loads @pingspan/nestjs and
-// the server SDK with require(), which Jest 29 cannot do for an ES-module-only package
-// (ADR-0038).
+// the server SDK with require(), which Jest 29 cannot do for an ES-module-only package.
 import "reflect-metadata";
 import { Injectable, Module } from "@nestjs/common";
 import { Test } from "@nestjs/testing";

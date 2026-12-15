@@ -1,4 +1,4 @@
-// Link previews (ADR-0068): finding the link PingSpan previews, the composer's delayed
+// Link previews: finding the link PingSpan previews, the composer's delayed
 // lookups, and the server client's requests, against a stand-in API.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -84,7 +84,7 @@ test("a message's preview image is a signed link the renewal of links counts", (
   assert.equal(toMessage(older as WireMessage).linkPreview, null);
 });
 
-/** Waits until `done`, failing after a timeout (TEST-9). */
+/** Waits until `done`, failing after a timeout. */
 async function until(done: () => boolean, what: string, ms = 2000) {
   const end = Date.now() + ms;
   while (!done()) {

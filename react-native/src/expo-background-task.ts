@@ -1,4 +1,4 @@
-// The background task port on expo-background-task (#1113): `defineBackgroundSync(
+// The background task port on expo-background-task: `defineBackgroundSync(
 // expoBackgroundTask(TaskManager, BackgroundTask), { client })`. expo-background-task runs
 // the task through WorkManager on Android and BGTaskScheduler on iOS; expo-task-manager
 // holds its definition. Typed by the calls it makes, so the package takes no dependency

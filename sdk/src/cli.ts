@@ -1,6 +1,6 @@
-// The command line's sign-in (ADR-0052): a device code the person allows on the dashboard,
+// The command line's sign-in: a device code the person allows on the dashboard,
 // then a session token that buys 5-minute environment tokens. Only the PingSpan CLI uses
-// it; it lives in @pingspan/sdk/server so the CLI calls no endpoint by hand (CLI-2).
+// it; it lives in @pingspan/sdk/server so the CLI calls no endpoint by hand.
 import type { components } from "./gen/openapi.js";
 import { type HttpOptions, request } from "./http.js";
 

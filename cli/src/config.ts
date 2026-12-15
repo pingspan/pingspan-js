@@ -1,5 +1,5 @@
-// The CLI's settings from the environment (SEC-1, TS-10). Every message is fixed text:
-// none repeats a key (SEC-2).
+// The CLI's settings from the environment. Every message is fixed text:
+// none repeats a key.
 import { z } from "zod";
 import { CliError, EXIT } from "./errors.js";
 

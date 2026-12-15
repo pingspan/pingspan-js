@@ -8,10 +8,10 @@ function format(b: Uint8Array, version: number): string {
 
 /**
  * Random bytes from Web Crypto where the runtime has it. React Native has none, so there
- * they come from Math.random, as stream-chat's ids do (#502), so there an Idempotency-Key
- * falls short of SEC-12's 122 random bits: its bits are not from a secure source. That is
- * tolerated only because a client_message_id dedupes one sender's sends in one
- * conversation, and Chat Core scopes a client's Idempotency-Key to its user (ADR-0033).
+ * they come from Math.random, as stream-chat's ids do, so there an Idempotency-Key
+ * falls short of the 122 random bits ids need: its bits are not from a secure
+ * source. That is tolerated only because a client_message_id dedupes one sender's sends in one
+ * conversation, and Chat Core scopes a client's Idempotency-Key to its user.
  * ChatServer's keys, which the Edge API scopes to the whole tenant, are made on servers,
  * which have Web Crypto. Remove the fallback once every React Native version the SDK
  * supports has crypto.getRandomValues.
@@ -24,14 +24,14 @@ function randomBytes(): Uint8Array {
   return b;
 }
 
-/** RFC 9562 UUIDv4: 122 random bits. For every Idempotency-Key (SEC-12). */
+/** RFC 9562 UUIDv4: 122 random bits. For every Idempotency-Key. */
 export function uuidv4(): string {
   return format(randomBytes(), 4);
 }
 
 /**
  * RFC 9562 UUIDv7: 48-bit Unix ms timestamp, then random bits. For ids that are stored and
- * ordered by when they were made: client_message_id and the write queue's ids (SEC-12).
+ * ordered by when they were made: client_message_id and the write queue's ids.
  */
 export function uuidv7(): string {
   const b = randomBytes();

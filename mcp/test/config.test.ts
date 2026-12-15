@@ -1,4 +1,4 @@
-// Unit tests for the startup config rules (SEC-1). The e2e suite starts the real server;
+// Unit tests for the startup config rules. The e2e suite starts the real server;
 // these cover every URL and key case without starting a process per case.
 import assert from "node:assert/strict";
 import { test } from "node:test";

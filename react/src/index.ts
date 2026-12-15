@@ -1,5 +1,5 @@
-// @pingspan/react: headless React hooks for PingSpan chat, for web and React Native
-// (ADR-0058). One provider runs the client; hooks read the state the SDK keeps.
+// @pingspan/react: headless React hooks for PingSpan chat, for web and React Native.
+// One provider runs the client; hooks read the state the SDK keeps.
 
 export { useChatClient } from "./context.js";
 export {

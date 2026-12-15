@@ -1,4 +1,4 @@
-// Unit tests for the pre-delete hook handler (ADR-0087): a signed request is typed and
+// Unit tests for the pre-delete hook handler: a signed request is typed and
 // answered with the app's decision, a bad signature is 401 before `decide` runs, and each
 // actor and kind reaches `decide` in the SDK's shape.
 import assert from "node:assert/strict";

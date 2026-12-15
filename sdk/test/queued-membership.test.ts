@@ -1,5 +1,5 @@
 // Membership changes (mute, hide, notify mode) and accepts or declines of a message request
-// are queued writes shown in the inbox at once (ADR-0030): the entry and the unread totals
+// are queued writes shown in the inbox at once: the entry and the unread totals
 // show them offline, the server's answer replaces them, and a refusal shows the entry as
 // the server holds it again. Leave, block and unblock are never queued: offline they fail
 // with `offline`.

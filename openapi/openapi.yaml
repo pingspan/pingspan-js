@@ -34,6 +34,11 @@ x-error-codes:
     retryable: false
     cause: A body field, path parameter, query parameter or header failed validation; `param` names it.
     fix: Correct the named field to match the schema in this document, then send the request again.
+  request_too_large:
+    statuses: [413]
+    retryable: false
+    cause: The request body is over 1 MiB (1,048,576 bytes), the most any operation takes.
+    fix: Send a smaller body; every field's own limit in this document keeps a valid body well under it.
   unknown_op:
     statuses: [400]
     retryable: false
@@ -1830,7 +1835,7 @@ paths:
       description: |
         Replaces the labels of one attachment of a message with `labels`, your app's own
         names such as `nudity`, `spoiler` or `unreviewed`, for your apps to act on: blur
-        the file, hide it behind a tap or leave it out of a preview (ADR-0062). PingSpan
+        the file, hide it behind a tap or leave it out of a preview. PingSpan
         gives labels no meaning. Use it when a check of the file finishes after the send;
         the pre-send hook sets labels at the send with `attachment_labels`. An empty list
         removes them all.
@@ -1870,7 +1875,7 @@ paths:
       summary: Open an attachment that has a view policy
       description: |
         Gives the caller the links of one attachment of a message, for an attachment
-        whose `view` withholds them in every read (ADR-0085). A member's first call opens
+        whose `view` withholds them in every read. A member's first call opens
         a window of the policy's `open_seconds`; calls while its links are valid are free,
         so a retry or a slow network costs nothing, and return links that end at the same
         time. A call after that opens the next window while the member has opens left, and
@@ -1901,8 +1906,8 @@ paths:
       security: [{ bearer: [full] }, { bearer: [user] }, { bearer: [mcp_test] }]
       summary: Remove a message's link preview
       description: |
-        Removes the message's link preview, such as when its sender closes a wrong one
-        (ADR-0068). A user token removes it only from its user's own messages; a secret
+        Removes the message's link preview, such as when its sender closes a wrong one.
+        A user token removes it only from its user's own messages; a secret
         key from any message. It is not an edit: it asks no hook, leaves `edited_at` as it
         is, and works at any time on a message that is not deleted (409
         message_deleted). A preview still being fetched is not added later, and an edit
@@ -2103,8 +2108,8 @@ paths:
       security: [{ bearer: [full] }, { bearer: [send_only] }, { bearer: [mcp_test] }, { bearer: [user] }]
       summary: Preview a link before sending it
       description: |
-        The preview of an https page, for a composer to show while the user writes
-        (ADR-0068). PingSpan fetches the page itself, so the user's device never contacts
+        The preview of an https page, for a composer to show while the user writes.
+        PingSpan fetches the page itself, so the user's device never contacts
         the site, and keeps what it read for 24 hours (1 hour when the page gave nothing),
         so the send that follows uses it at once. Each of the page's and its image's
         fetches takes at most 5 seconds, so a lookup that fetches both answers within
@@ -2205,7 +2210,7 @@ paths:
       summary: List the media services whose files messages can name (secret key only)
       description: |
         The Cloudflare Images and Stream accounts the environment has keys for, so a send
-        can attach their files by id and PingSpan signs their links (ADR-0084). Secrets are
+        can attach their files by id and PingSpan signs their links. Secrets are
         never returned.
       responses:
         "200":
@@ -2533,7 +2538,7 @@ paths:
       summary: The request log, newest first (secret key only)
       description: |
         One entry for each API request the environment's secret keys, user tokens and
-        agents made, and for each socket frame that failed, kept 30 days (ADR-0048). The
+        agents made, and for each socket frame that failed, kept 30 days. The
         dashboard's own requests are left out, and so are requests refused before their
         credential named an environment. No body is kept: an entry has the request's
         method, path, status, error, duration and caller, never message text, tokens or
@@ -3176,7 +3181,7 @@ paths:
         once. The socket gets every event written while it is open, signed as webhooks
         are, and nothing is stored or retried for it. A socket stays open 5 minutes, as long as a
         command line environment token lives, and
-        an environment has at most 10 open on each server (ADR-0057). It changes nothing,
+        an environment has at most 10 open on each server. It changes nothing,
         so it takes no Idempotency-Key: a retry answers another ticket, and each works
         until it expires.
       responses:
@@ -3426,7 +3431,7 @@ paths:
       security: [{ bearer: [full] }]
       summary: List the coding agents connected to this test environment (secret key only)
       description: |
-        The live agent connections of the caller's environment (ADR-0042), newest first,
+        The live agent connections of the caller's environment, newest first,
         a page at a time. A dashboard environment token of an owner or admin sees
         everyone's connections, one of a developer only their own; a secret key sees them
         all. Only test environments have any. Read the next page with `next_cursor`. End
@@ -3813,7 +3818,7 @@ paths:
       summary: Connect a coding agent to one test environment (dashboard session only)
       description: |
         The hosted MCP server's consent page calls this when the signed-in person allows an
-        agent (ADR-0042). `interaction` is the ticket the MCP server sent the browser to the
+        agent. `interaction` is the ticket the MCP server sent the browser to the
         page with; it names the sign-in in progress and the agent. The environment must be
         a test environment of one of the person's organizations, where their role is
         owner, admin or developer. The agent then acts in it as an `mcp_test` key for 30
@@ -3869,7 +3874,7 @@ paths:
       security: []
       summary: Start signing the command line in with a device code (no credential)
       description: |
-        The command line's device authorization request (RFC 8628, ADR-0052). Show
+        The command line's device authorization request (RFC 8628). Show
         `user_code` and open `verification_uri_complete`, where the person signs in to the
         dashboard, compares the code and allows the command line; then poll
         createCliSession with `device_code` every `interval` seconds until it answers a
@@ -4087,7 +4092,7 @@ paths:
       summary: Rename an organization, or switch the command line on live (dashboard session only)
       description: |
         Changes the fields sent: `name`, and `cli_live`, whether the command line may reach
-        the organization's live environments (ADR-0052). Only the organization's owners
+        the organization's live environments. Only the organization's owners
         may; everyone else gets `forbidden`. Its members see the new name at once, and
         invitations show it on their link page. Turning `cli_live` off refuses live to
         every signed-in computer at its next request. No organization is changed while it
@@ -4932,7 +4937,7 @@ webhooks:
       summary: A member opened an attachment that has a view policy, sent to your webhook endpoints
       description: |
         Sent each time a member opens a new window on an attachment with a view policy
-        through openAttachment (ADR-0085): their first open and each later one. A call
+        through openAttachment: their first open and each later one. A call
         while their links are still valid opens nothing and sends nothing. The message
         itself reaches your endpoints as message.updated with view.opened_by. A secret
         key's call opens nothing.
@@ -4955,10 +4960,10 @@ webhooks:
       operationId: attachmentClosed
       summary: An attachment with a view policy can no longer be opened, sent to your webhook endpoints
       description: |
-        Sent once per attachment when its view closes (ADR-0085): `expired` once its
+        Sent once per attachment when its view closes: `expired` once its
         expires_at passed, `opens_used` once every member at the send except the sender
         has used max_opens, in either case once the links of the members' last opens
-        ended, so a retry still gets them; `deleted` when its message is deleted. New reasons may be added (API-2). The message reaches your
+        ended, so a retry still gets them; `deleted` when its message is deleted. New reasons may be added. The message reaches your
         endpoints as message.updated with view.state closed, except a deleted one, which
         comes as message.deleted.
 
@@ -5108,8 +5113,8 @@ components:
         read-only connection makes only the calls both `mcp_test` and `read_only` may make
         (else 403 forbidden). The command line sends a command line environment token
         (ct_...) from createCliEnvironmentToken, which acts as a secret key of the signed-in
-        person's role's scope, on live only where its sign-in and the organization allow it
-        (ADR-0052). Each operation's `security` lists the roles that may call it, as alternatives
+        person's role's scope, on live only where its sign-in and the organization allow it.
+        Each operation's `security` lists the roles that may call it, as alternatives
         of one role each: a secret key's scope, or `user` for a user token. A credential
         whose role is not listed gets 403 forbidden.
 
@@ -5131,7 +5136,7 @@ components:
       type: http
       scheme: bearer
       description: |
-        A command line session token (cs_...) from createCliSession (ADR-0052). It calls
+        A command line session token (cs_...) from createCliSession. It calls
         only the command line's own operations, which act as the signed-in person; for an
         environment's operations, trade it for a `ct_...` token with
         createCliEnvironmentToken.
@@ -5346,7 +5351,7 @@ components:
         interaction:
           $ref: "#/components/schemas/InteractionTicket"
           description: |
-            The sign-in of a coding agent that waits for this account (ADR-0042). The
+            The sign-in of a coding agent that waits for this account. The
             verification link then carries it, so whoever verifies the address, in any
             browser, goes on to the consent page while the sign-in lasts. A ticket that
             does not check out answers 400 `invalid_interaction`.
@@ -5421,7 +5426,7 @@ components:
         name: { type: string, minLength: 1, maxLength: 100 }
         cli_live:
           type: boolean
-          description: Whether the command line may reach the organization's live environments (ADR-0052); owners only.
+          description: Whether the command line may reach the organization's live environments; owners only.
       examples:
         - { name: Acme }
         - { cli_live: false }
@@ -5437,11 +5442,11 @@ components:
           description: The computer's host name, shown on the Allow page as the command line's own claim.
         platform: { $ref: "#/components/schemas/CliPlatform" }
       examples:
-        - { computer_name: otavio-mbp, platform: macos }
+        - { computer_name: dev-laptop, platform: macos }
     CliPlatform:
       type: string
       enum: [macos, linux, windows, other]
-      description: The operating system the command line runs on. More may be added (API-2).
+      description: The operating system the command line runs on. More may be added.
     CliSignInStart:
       type: object
       required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
@@ -5574,7 +5579,7 @@ components:
         name: { type: string }
         cli_live:
           type: boolean
-          description: Whether the command line may reach the organization's live environments (ADR-0052), as its owners set it with updateOrganization.
+          description: Whether the command line may reach the organization's live environments, as its owners set it with updateOrganization.
         role:
           $ref: "#/components/schemas/OrganizationRole"
           description: The signed-in person's role in the organization.
@@ -5748,7 +5753,7 @@ components:
         everything, including making or removing owners. `admin`: every environment
         operation (`full`) and the team, except owners. `developer`: every environment
         operation in test environments, reads (`read_only`) in live ones. `viewer`: reads
-        (`read_only`) in every environment. More roles may be added (API-2).
+        (`read_only`) in every environment. More roles may be added.
     OrganizationMember:
       type: object
       required: [person_id, email, name, role, joined_at]
@@ -6281,8 +6286,8 @@ components:
       description: |
         Whether PingSpan previews the first https link in a message's text: it fetches the
         page itself, so the members' devices never contact the site, and adds the page's
-        title, description, site name and image to the message as `link_preview`
-        (ADR-0068). A new environment has it on. A change applies to messages sent or
+        title, description, site name and image to the message as `link_preview`.
+        A new environment has it on. A change applies to messages sent or
         edited after it.
     PushBadge:
       type: string
@@ -6395,7 +6400,7 @@ components:
       type: string
       enum: [member, full]
       description: |
-        How a message's sender reads their own files that have a view policy (ADR-0085):
+        How a message's sender reads their own files that have a view policy:
         member, the default, opens them as every member does; full gives the sender their
         links in every read.
     ViewPolicyReportDays:
@@ -6584,7 +6589,7 @@ components:
       description: |
         What the flags mean together: `deactivated` when the user is deactivated (shadow
         banned or not), `shadow_banned` when only shadow banned, `active` otherwise. New
-        values may be added (API-2).
+        values may be added.
     UserStats:
       type: object
       required: [messages_sent, conversations]
@@ -6782,7 +6787,7 @@ components:
       description: |
         `accepted`: the member is in the conversation. `pending`: a message request waits
         for them to accept. `declined`: they declined it; the sender is not told. New values
-        may be added (API-2).
+        may be added.
     MemberRole:
       type: string
       enum: [owner, admin, member]
@@ -7386,8 +7391,8 @@ components:
     SocketPresenceSwitched:
       description: |
         The `d` of a chat.v1 `presence_switched` frame, which the server sends to every
-        open socket of an environment when updateEnvironment switches `presence_enabled`
-        (ADR-0047). Off, the socket follows no one and its client drops the presence it
+        open socket of an environment when updateEnvironment switches `presence_enabled`.
+        Off, the socket follows no one and its client drops the presence it
         shows; on, the client sends `presence_sub` again.
       type: object
       required: [enabled]
@@ -7405,7 +7410,7 @@ components:
         (4009) when the user opened more sessions on one server than its limit (20 by
         default) and this was the oldest, and `server_restart` (1012) when the server is
         shutting down. The wait is drawn at random, so clients closed together come back
-        spread out. New reasons may be added (API-2); a client treats an unknown one as
+        spread out. New reasons may be added; a client treats an unknown one as
         `server_restart`.
       type: object
       required: [reason, retry_after_ms]
@@ -7419,7 +7424,7 @@ components:
           retry_after_ms: 1374
     RealtimeSession:
       description: |
-        A long-poll session of the chat.v1 protocol (ADR-0070), for networks that block
+        A long-poll session of the chat.v1 protocol, for networks that block
         WebSockets. `POST /v1/realtime` on the API host, with the user token as
         `Authorization: Bearer <token>`, opens one and answers 201 with this. The session
         then speaks chat.v1 as a socket does, with the same frames, limits and close codes:
@@ -7445,7 +7450,7 @@ components:
       description: |
         The body of `POST /v1/realtime/{session_id}`: client frames of chat.v1, in order, as
         a socket would send them one by one. Each frame takes a token from the session's
-        frame bucket (ADR-0032), and replies come back through polls.
+        frame bucket, and replies come back through polls.
       type: object
       required: [frames]
       additionalProperties: false
@@ -7529,7 +7534,7 @@ components:
         (registerMediaFile), otherwise 422 media_file_not_registered.
       oneOf:
         # A file in your own storage: never a file_id. It ignores storage, which meant
-        # nothing before media services (API-2).
+        # nothing before media services.
         - required: [url, content_type, size_bytes]
           properties:
             file_id: { not: { type: string } }
@@ -7581,7 +7586,7 @@ components:
       required: [open_seconds]
       description: |
         Withholds the file's links from every member's read: each member opens it with
-        openAttachment, in a window from their first open (ADR-0085). For managed files and
+        openAttachment, in a window from their first open. For managed files and
         Cloudflare Images or Stream files; a file in your own storage fails with 422
         view_policy_not_supported. The pre-send hook sees the policy and may label the file,
         but not change the policy.
@@ -7623,7 +7628,7 @@ components:
         state:
           type: string
           enum: [open, closed]
-          description: closed once nobody may open it again. New values may be added (API-2).
+          description: closed once nobody may open it again. New values may be added.
         closed_at:
           type: [string, "null"]
           format: date-time
@@ -7677,8 +7682,7 @@ components:
             Where the file lives. external is your own storage, sent by reference; managed is
             a file uploaded with createFile, whose url and thumbnail_url are signed links;
             cloudflare_images and cloudflare_stream are files in your own media service,
-            named by key, whose links PingSpan signs (ADR-0084). New values may be added
-            (API-2).
+            named by key, whose links PingSpan signs. New values may be added.
         file_id:
           type: [string, "null"]
           description: The managed file's id; null for an external attachment.
@@ -7690,7 +7694,7 @@ components:
           description: |
             The key the send gave: an external file's key in your storage, or a media
             service file's id there. Null when the send gave none, and in a member's read of
-            a media service file whose view policy withholds its links (ADR-0085), so the id
+            a media service file whose view policy withholds its links, so the id
             cannot be used to build a link.
         content_type: { type: string }
         size_bytes: { type: integer, format: int64 }
@@ -7733,10 +7737,10 @@ components:
             Your app's labels for the file, such as `nudity` or `spoiler`, set by the
             pre-send hook's `attachment_labels` or by setAttachmentLabels; empty when it
             has none. PingSpan gives them no meaning: your app decides what each does,
-            such as blurring the file until it is tapped (ADR-0062).
+            such as blurring the file until it is tapped.
         view:
           $ref: "#/components/schemas/AttachmentView"
-          description: Present when the file has a view policy (ADR-0085); absent otherwise.
+          description: Present when the file has a view policy; absent otherwise.
     AttachmentVariants:
       type: object
       additionalProperties: { type: string }
@@ -7911,7 +7915,7 @@ components:
       required: [url, title, description, site_name, image]
       description: |
         What a web page says about itself, read by PingSpan from its Open Graph tags, then
-        its Twitter card, then its title and description (ADR-0068). PingSpan fetched the
+        its Twitter card, then its title and description. PingSpan fetched the
         page, so the user's device never contacted the site.
       properties:
         url:
@@ -8063,7 +8067,7 @@ components:
         change:
           type: string
           enum: [edited, deleted]
-          description: The change that replaced it. New values may be added (API-2).
+          description: The change that replaced it. New values may be added.
         text: { type: [string, "null"] }
         attachments:
           type: array
@@ -8100,7 +8104,7 @@ components:
           type: [string, "null"]
           description: Pass as `cursor` to read the next page; null on the last page.
     UserExportItem:
-      description: One thing the user wrote. New types may be added (API-2); skip one you do not know.
+      description: One thing the user wrote. New types may be added; skip one you do not know.
       oneOf:
         - $ref: "#/components/schemas/ExportedConversation"
         - $ref: "#/components/schemas/ExportedMessage"
@@ -8200,7 +8204,7 @@ components:
             What the push was for. `message`: a new message. `test`: a test push.
             `read`: the silent push a member's read sends to their devices that show a
             push for the conversation, so the app removes it there. New values may be
-            added (API-2).
+            added.
           enum: [message, test, read]
         conversation_id:
           type: [string, "null"]
@@ -8241,7 +8245,7 @@ components:
             `blocked`, `hidden_message`, `shown` when the device showed the message in
             the foreground, `late` when the message was too old to push, `gone` when a
             retry found the device, its member, the message or its conversation removed
-            since the try before). New values may be added (API-2).
+            since the try before). New values may be added.
           enum: [sending, sent, skipped, retrying, dropped, rejected, invalid_token]
         reason:
           type: [string, "null"]
@@ -8285,14 +8289,14 @@ components:
       pattern: "^[A-Za-z]+$"
     RequestSource:
       type: string
-      description: "`http`: a request to the REST API. `socket`: a frame on a user's socket. New values may be added (API-2)."
+      description: "`http`: a request to the REST API. `socket`: a frame on a user's socket. New values may be added."
       enum: [http, socket]
     RequestCallerType:
       type: string
       description: |
         `secret_key`: your server, with a secret key. `user`: an app user, with a user
         token or on their socket. `agent`: a coding agent through the MCP server. `cli`:
-        the PingSpan command line, signed in by a person. New values may be added (API-2).
+        the PingSpan command line, signed in by a person. New values may be added.
       enum: [secret_key, user, agent, cli]
     RequestLogEntry:
       type: object
@@ -8508,7 +8512,7 @@ components:
           enum: [message.created, message.updated, message.deleted]
           description: |
             The message's latest change; a reaction added or removed is `message.updated`.
-            New kinds are added over time (API-2): skip one
+            New kinds are added over time: skip one
             you do not know.
         data:
           $ref: "#/components/schemas/Message"
@@ -8713,7 +8717,7 @@ components:
         rewrite stores your text instead (moderation rewritten). shadow stores it and
         delivers it only to the sender (moderation shadowed). allow, rewrite and shadow may
         also label attachments with `attachment_labels`, for your apps to blur or hide
-        them (ADR-0062). Lengths count Unicode code points. An answer that matches none of
+        them. Lengths count Unicode code points. An answer that matches none of
         these is not a decision, and the hook's fail mode applies.
       oneOf:
         - $ref: "#/components/schemas/AllowDecision"
@@ -8843,7 +8847,7 @@ components:
         What is about to be removed: one message, a whole conversation, a user and
         everything they wrote (deleteUser), or the closed view-once or timed files of one
         message (`attachment_ids`), which PingSpan releases on its own schedule. New values
-        may be added (API-2).
+        may be added.
     TestBeforeDeleteHookRequest:
       type: object
       required: [kind]
@@ -8871,8 +8875,7 @@ components:
         set), or your server (`type` server), through a secret key (`via` secret_key), the
         dashboard (`via` dashboard), the command line (`via` cli) or a coding agent's MCP
         connection or mcp_test key (`via` agent); or PingSpan itself (`type` system), for a
-        removal it schedules, such as a view-once file's release. New values may be added
-        (API-2).
+        removal it schedules, such as a view-once file's release. New values may be added.
       properties:
         type: { type: string, enum: [user, server, system] }
         user_id:
@@ -8937,7 +8940,7 @@ components:
     WebhookEventType:
       type: string
       description: |
-        An event type. New types are added over time (API-2): in an answer, treat one you
+        An event type. New types are added over time: in an answer, treat one you
         do not know as any other event.
       enum:
         [
@@ -9200,7 +9203,7 @@ components:
       description: Your name for the provider, unique in the environment, such as `ios` or `android-beta`.
     PushPlatform:
       type: string
-      description: The push service. New platforms may be added (API-2).
+      description: The push service. New platforms may be added.
       enum: [apns, fcm]
     ApnsEnvironment:
       type: string
@@ -9290,7 +9293,7 @@ components:
     MediaServiceName:
       type: string
       enum: [cloudflare_images, cloudflare_stream]
-      description: A media service whose files messages can name by id (ADR-0084).
+      description: A media service whose files messages can name by id.
     RegisterMediaFileRequest:
       type: object
       additionalProperties: false
@@ -9381,7 +9384,7 @@ components:
       type: string
       enum: [processing, ready, failed]
       description: |
-        A Cloudflare Images or Stream file's state in your service (issue #1079). An
+        A Cloudflare Images or Stream file's state in your service. An
         attachment has it only while its file is `processing` or `failed`: it then has no
         links (`url` and `thumbnail_url` empty, `expires_at` null), so apps draw a
         placeholder, and openAttachment answers 409 `attachment_not_ready`. Once your
@@ -9583,12 +9586,11 @@ components:
       enum: [s3, r2, gcs]
       description: |
         Where your bucket is: `s3` for Amazon S3 (through a role), `r2` for Cloudflare R2,
-        `gcs` for Google Cloud Storage (through its S3-compatible XML API, with an HMAC key). New stores are added over time
-        (API-2).
+        `gcs` for Google Cloud Storage (through its S3-compatible XML API, with an HMAC key). New stores are added over time.
     StorageFailingReason:
       type: string
       enum: [access_denied, bucket_not_found, invalid_credentials]
-      description: Why the bucket refused PingSpan. New reasons are added over time (API-2).
+      description: Why the bucket refused PingSpan. New reasons are added over time.
     ConnectedStorage:
       allOf:
         - $ref: "#/components/schemas/StorageConnection"
@@ -9608,7 +9610,7 @@ components:
           enum: [noncurrent_versions_kept]
           description: >-
             `noncurrent_versions_kept`: the bucket keeps old versions of objects and no
-            lifecycle rule expires them. New codes are added over time (API-2).
+            lifecycle rule expires them. New codes are added over time.
         message: { type: string }
     StorageConnection:
       type: object
@@ -9640,7 +9642,7 @@ components:
           description: |
             `active` while new files go to the bucket; `failing` while the bucket refuses
             PingSpan (`failing_reason`), until a call succeeds or you connect it again. New
-            states are added over time (API-2).
+            states are added over time.
         failing_reason:
           oneOf:
             - type: "null"
@@ -9808,7 +9810,7 @@ components:
         Leave it out for apps that do not upload from a browser.
     PushProviderStats:
       type: object
-      description: Counts by PushLogEntry outcome. A new outcome adds a field (API-2).
+      description: Counts by PushLogEntry outcome. A new outcome adds a field.
       required: [since, sending, sent, skipped, retrying, rejected, invalid_token, dropped]
       properties:
         since:
@@ -9845,7 +9847,7 @@ components:
         previews, whose template may not use `sender.name`, `sender.image_url`,
         `message.text` or `message.preview`; `message_request` for a new message in a
         message request the user has not accepted (a user who hides previews gets
-        `message_hidden` instead). New kinds may be added (API-2).
+        `message_hidden` instead). New kinds may be added.
       enum: [message, message_hidden, message_request]
     PushTemplateVariables:
       type: object
@@ -10723,7 +10725,7 @@ components:
                   storage:
                     type: string
                     enum: [external, cloudflare_images, cloudflare_stream]
-                    description: Where the file is. New values may be added (API-2).
+                    description: Where the file is. New values may be added.
                   key:
                     type: [string, "null"]
                     description: |
@@ -10792,7 +10794,7 @@ components:
             reason:
               type: string
               enum: [expired, opens_used, deleted]
-              description: Why it closed. New values may be added (API-2).
+              description: Why it closed. New values may be added.
             closed_at: { type: string, format: date-time }
       examples:
       - id: evt_01KBRZ6Y7A3M5Q9V2C8D4E6F1B

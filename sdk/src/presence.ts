@@ -1,4 +1,4 @@
-// Presence: whether the users the app shows are online (ADR-0047). The app follows the
+// Presence: whether the users the app shows are online. The app follows the
 // users on screen; the client sends Core the whole list in one `presence_sub` frame,
 // again after every reconnect, and keeps each followed user's presence from the reply and
 // the `presence` frames that follow.

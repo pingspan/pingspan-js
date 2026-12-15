@@ -1,4 +1,4 @@
-// A reaction is shown from the write queue before the server answers it (#968): the
+// A reaction is shown from the write queue before the server answers it: the
 // handle tells its state about it, and the client knows whose reaction it is.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -57,7 +57,7 @@ test("a reaction made offline is pending at once, and leaves when discarded", as
   await client.disconnect();
 });
 
-test("a queued edit carries a UUIDv4 Idempotency-Key (SEC-12)", async () => {
+test("a queued edit carries a UUIDv4 Idempotency-Key", async () => {
   const client = new ChatClient({ token: tokenFor("ana") });
   const handle = client.conversation("cnv_1");
   const edited = handle.edit("m1", { text: "hi" });

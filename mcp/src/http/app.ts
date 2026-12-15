@@ -1,4 +1,4 @@
-// The hosted MCP server's HTTP routes (ADR-0042), on the Express app the MCP SDK serves
+// The hosted MCP server's HTTP routes, on the Express app the MCP SDK serves
 // on: the MCP endpoint, its protected resource metadata (RFC 9728), the sign-in hand-off
 // to and from the dashboard, and the authorization server's own endpoints.
 
@@ -33,7 +33,7 @@ import type { Tickets } from "./tickets.js";
 /** How long the middleware may treat a test key as valid; the API checks it on every call. */
 const KEY_CHECK_SECONDS = 60;
 
-/** The consent page's form post (TS-10), bounded as the Edge API bounds its tickets (SEC-5). */
+/** The consent page's form post, bounded as the Edge API bounds its tickets. */
 const ConsentForm = z.object({ consent: z.string().max(4096) });
 
 /**
@@ -173,7 +173,7 @@ export function createApp(
     );
     const consent = new URL("connect-agent", withSlash(config.dashboardUrl));
     // In the fragment, as the sign-in emails carry their tokens, so no server or proxy log
-    // and no Referer header holds it (SEC-2).
+    // and no Referer header holds it.
     consent.hash = new URLSearchParams({ interaction: ticket }).toString();
     res.redirect(303, consent.href);
   });
@@ -329,7 +329,7 @@ const ClientError = z.object({
 });
 
 // The authorization server's errors answer as OAuth errors; anything else is a 500 that
-// says nothing of its cause, which is logged as an error (ADR-0078).
+// says nothing of its cause, which is logged as an error.
 const errorHandler =
   (log: Log): ErrorRequestHandler =>
   (err, _req, res, _next) => {

@@ -1,4 +1,4 @@
-// Builds the MCP server: every tool and resource this build offers (ADR-0004).
+// Builds the MCP server: every tool and resource this build offers.
 import { readFileSync } from "node:fs";
 import {
   McpServer,
@@ -39,7 +39,7 @@ ${DATA_AND_ERRORS}`;
 
 /**
  * A server that keeps only the tools that read, marked readOnlyHint (MCP tool
- * annotations), for an agent the person connected read only (issue #441).
+ * annotations), for an agent the person connected read only.
  */
 class ReadOnlyServer extends McpServer {
   override registerTool<

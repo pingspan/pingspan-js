@@ -1,4 +1,4 @@
-// Tool results in one shape (ADR-0004). The text names the environment, gives a one-line
+// Tool results in one shape. The text names the environment, gives a one-line
 // summary and carries the same data as compact JSON, for clients that pass only text to the
 // model; a success also sets structuredContent. An error sets none: it would not match the
 // tool's outputSchema, and clients validate structuredContent even on errors.
@@ -41,7 +41,7 @@ interface ToolError {
 
 /**
  * A failure the agent can act on: the code, a fixed message, a one-line fix and where to
- * read more. Nothing here repeats caller input except `untrusted_content` (MCP-6).
+ * read more. Nothing here repeats caller input except `untrusted_content`.
  */
 function fail(error: ToolError): CallToolResult {
   return { content: [text(`Error ${error.code}: ${error.message}`, { error })], isError: true };
@@ -81,7 +81,7 @@ export interface Recovery {
   partial?: Record<string, unknown>;
   /**
    * Set by a tool with an `idempotency_key` argument, so its error names the key the SDK
-   * sent when the call may have been applied (MCP-3). Other tools cannot take a key, so
+   * sent when the call may have been applied. Other tools cannot take a key, so
    * naming one would only tell the agent to pass an argument the tool drops.
    */
   namesKey?: boolean;

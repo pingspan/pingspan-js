@@ -345,7 +345,7 @@ test("login opens the browser on the code, waits for Allow, and keeps the sign-i
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(opened, ["https://app.pingspan.test/cli?code=WDJB-MJHT"]);
   assert.match(r.out, /Your one-time code: {2}WDJB-MJHT/);
-  assert.match(r.out, /Signed in as otavio@matchbox\.app on otavio-mbp/);
+  assert.match(r.out, /Signed in as dev@example\.com on dev-laptop/);
   assert.match(r.out, /Using Matchbox Labs › Matchbox · test/);
   assert.equal(api.signIn.polls, 2);
   assert.ok(vault.items.has("sign-in"));
@@ -407,7 +407,7 @@ test("a signed-in computer acts on the chosen app's test environment, with short
   const status = await cli(["status"], { key: null, vault });
   assert.match(
     status.out,
-    /Account {6}otavio@matchbox\.app\n {2}Signed in {4}otavio-mbp until .+ · test only/,
+    /Account {6}dev@example\.com\n {2}Signed in {4}dev-laptop until .+ · test only/,
   );
 });
 
@@ -448,7 +448,7 @@ test("logout ends the sign-in on PingSpan too, and keeps nothing", async () => {
   const token = JSON.parse(vault.items.get("sign-in") ?? "{}").token;
   const r = await cli(["logout"], { key: null, vault });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Signed out otavio@matchbox\.app on this computer\./);
+  assert.match(r.out, /Signed out dev@example\.com on this computer\./);
   assert.ok(api.signedOut.has(token));
   assert.equal(vault.items.size, 0);
 });

@@ -1,4 +1,4 @@
-// The React Native parts as plugins of @pingspan/react's provider (ADR-0059), which starts
+// The React Native parts as plugins of @pingspan/react's provider, which starts
 // a plugin right after connect(), stops it before the disconnect, and calls its signOut()
 // before the client signs out. This package needs no React to offer them: a plugin is a
 // function of the client.

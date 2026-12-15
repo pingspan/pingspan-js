@@ -1,6 +1,6 @@
 {
   "name": "@pingspan/react-native",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "React Native parts of the PingSpan SDK: a device store on SQLite through op-sqlite, the app lifecycle, and the push device.",
   "keywords": [
     "pingspan",

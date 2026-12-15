@@ -416,7 +416,7 @@ test("the owned client starts its plugins, signs them out first and stops them o
   expect(calls).toEqual(["start", "plugin sign-out", "stop"]);
 });
 
-test("StrictMode's discarded client leaves the store alone (#633)", async () => {
+test("StrictMode's discarded client leaves the store alone", async () => {
   serve();
   const store = new MemoryStore();
   await store.saveOwner("someone-else");
@@ -440,7 +440,7 @@ test("StrictMode's discarded client leaves the store alone (#633)", async () => 
   expect(clear).toHaveBeenCalledTimes(1);
 });
 
-test("a new userId mid-load leaves only the new user's rows in the store (#652)", async () => {
+test("a new userId mid-load leaves only the new user's rows in the store", async () => {
   // Each user's page of c1 is one message from them; Alice's waits until released.
   let release: () => void = () => {};
   const held = new Promise<void>((r) => (release = r));
@@ -1508,7 +1508,7 @@ function TransitionHarness({
   );
 }
 
-test("useMessages wrapper, useUnreadCount, inline selectors, RH-4 write hooks, and concurrent transition cache stay stable", async () => {
+test("useMessages wrapper, useUnreadCount, inline selectors, write hooks, and concurrent transition cache stay stable", async () => {
   serve();
   const committedMessages: Array<ReturnType<typeof useMessages>> = [];
   const committedSelections: Array<{ status: string; tag: string }> = [];
@@ -1550,7 +1550,7 @@ test("useMessages wrapper, useUnreadCount, inline selectors, RH-4 write hooks, a
   expect(beforeArr).toBeDefined();
   expect(beforeWrites).toHaveLength(12);
 
-  // Unrelated parent re-render keeps wrapper object, inline object/array selectors, and RH-4 writes identical.
+  // Unrelated parent re-render keeps wrapper object, inline object/array selectors, and writes identical.
   await act(async () => {
     controls.bumpTick();
   });

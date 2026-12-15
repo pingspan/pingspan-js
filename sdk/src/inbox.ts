@@ -1,4 +1,4 @@
-// The signed-in user's inbox, kept current (issue #44). `inbox.updated` events change it
+// The signed-in user's inbox, kept current. `inbox.updated` events change it
 // while the socket is up; after every connect it syncs from its inbox_seq over REST, so
 // what changed while the device was away arrives without a full reload.
 //
@@ -1091,7 +1091,7 @@ function sameEntry(a: InboxEntry, b: InboxEntry): boolean {
 
 /**
  * Whether a conversation leaves the inbox: it was deleted, or it is a group that no
- * longer lists the signed-in user, who left or was removed (ADR-0060). A user token sees
+ * longer lists the signed-in user, who left or was removed. A user token sees
  * the unread count on its own member only, so a conversation without one lists no own
  * member.
  */

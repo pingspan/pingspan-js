@@ -1,4 +1,4 @@
-// View-policy files (ADR-0085): a send carries the policy, a read carries the view with
+// View-policy files: a send carries the policy, a read carries the view with
 // no links, and the server reads one file's links through openAttachment.
 import assert from "node:assert/strict";
 import { test } from "node:test";

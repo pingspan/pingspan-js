@@ -1,4 +1,4 @@
-// Jumping to a message (#989): one message by id from the list, the store or one request;
+// Jumping to a message: one message by id from the list, the store or one request;
 // the window around a message in one request; and a list that moves to that window,
 // scrolls both ways from it and goes back to the newest messages.
 import assert from "node:assert/strict";

@@ -1,6 +1,5 @@
 // messages_send, messages_edit, messages_label_attachment, messages_preview_link,
-// messages_remove_link_preview and messages_list: driving adapters over chat.messages
-// (ADR-0004).
+// messages_remove_link_preview and messages_list: driving adapters over chat.messages.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ChatServer, MessageContent, UploadedAttachmentInput } from "@pingspan/sdk/server";
 import { z } from "zod";

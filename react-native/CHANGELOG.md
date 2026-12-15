@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.2 (2026-12-15)
+
+
+### Build System
+
+* **repo:** drop internal references from the public copy
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @pingspan/sdk bumped to 0.8.2
+  * peerDependencies
+    * @pingspan/sdk bumped to 0.8.2
+
 ## 0.7.1 (2026-12-15)
 
 

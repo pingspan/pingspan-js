@@ -64,7 +64,7 @@ const NO_USER_HANDLE: WriteHandle = {
 function useHandle(conversationId: string): () => WriteHandle {
   const client = useClientOrNull();
   // Only writes a ref: the provider's client changes with its user, and a write function
-  // keeps its identity (RH-4), so it reads the client it calls at call time. One kept
+  // keeps its identity, so it reads the client it calls at call time. One kept
   // from before a user switch then writes as the current user, never the replaced client.
   const latest = useRef(client);
   useLayoutEffect(() => {
@@ -122,7 +122,7 @@ export function useRemoveReaction(conversationId: string): Reaction {
 }
 
 /**
- * Removes the link preview of one of the user's own messages, for every member (ADR-0068).
+ * Removes the link preview of one of the user's own messages, for every member.
  * Unlike the other writes it is not queued: it needs a connection, and rejects without one.
  */
 export function useRemoveLinkPreview(
@@ -133,7 +133,7 @@ export function useRemoveLinkPreview(
 }
 
 /**
- * Opens a file whose `view` withholds its links (ADR-0085): `open(messageId, attachmentId)`
+ * Opens a file whose `view` withholds its links: `open(messageId, attachmentId)`
  * resolves with its links for one window, until `windowEndsAt`; show the file until then
  * and hide it after. A call while the links are valid opens nothing and resolves with the
  * same links, so retrying costs no open; one after them opens the next window while

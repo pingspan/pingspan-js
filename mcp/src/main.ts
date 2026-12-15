@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Composition root (ARCH-7): reads the config, wires the SDK into the MCP server and serves
+// Composition root: reads the config, wires the SDK into the MCP server and serves
 // it over stdio. Stdout carries the protocol, so diagnostics go to stderr.
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ChatServer } from "@pingspan/sdk/server";

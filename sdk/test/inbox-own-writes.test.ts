@@ -1,5 +1,5 @@
 // Your own sends, edits and deletes show in the inbox from the write queue before the
-// server stores them (ADR-0030): a waiting send is the entry's preview and lists it first,
+// server stores them: a waiting send is the entry's preview and lists it first,
 // a queued edit or delete of the latest message shows on it, and the server's answer
 // replaces them at once.
 import assert from "node:assert/strict";

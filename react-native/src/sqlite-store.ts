@@ -1,4 +1,4 @@
-// The SQLite store (ARCH-4, ADR-0030): the ChatStore adapter that outlives the app, so a
+// The SQLite store: the ChatStore adapter that outlives the app, so a
 // device shows what it held at once after a restart and still sends what the user wrote
 // offline. It keeps one op-sqlite connection to its own file, as op-sqlite's docs ask.
 //
@@ -33,7 +33,7 @@ export interface SQLiteStoreOptions {
   /** Where op-sqlite puts the file; its default directory unless given. */
   location?: string;
   /**
-   * Whether the store is encrypted, which the app must choose (ADR-0030). Encrypting is
+   * Whether the store is encrypted, which the app must choose. Encrypting is
    * recommended: `{ key }` encrypts with SQLCipher, `key` returning the key as read from
    * the Keychain or Keystore, and the app's op-sqlite must be built with
    * `"sqlcipher": true`; the store refuses to open otherwise, since SQLite would ignore the
@@ -128,7 +128,7 @@ export async function openSQLiteStore(opts: SQLiteStoreOptions): Promise<SQLiteS
   });
   try {
     await db.transaction(async (tx) => {
-      // A pragma takes no bound parameter; the timeout is a constant (SEC-6).
+      // A pragma takes no bound parameter; the timeout is a constant.
       await tx.execute(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     });
     if (key !== undefined) await requireCipher(db);
@@ -274,7 +274,7 @@ async function migrate(db: DB) {
       // have applied this migration since the version was read.
       if ((await userVersion(tx)) > i) return;
       for (const sql of statements) await tx.execute(sql);
-      // A pragma takes no bound parameter; the version is an integer from the code (SEC-6).
+      // A pragma takes no bound parameter; the version is an integer from the code.
       await tx.execute(`PRAGMA user_version = ${i + 1}`);
     });
   }
@@ -283,7 +283,7 @@ async function migrate(db: DB) {
 /** The meta key clear() sets with its delete and removes once its VACUUM is done. */
 const CLEAR_PENDING = "clear_pending";
 
-/** The meta key of the install's device id, which clear() keeps (ADR-0030). */
+/** The meta key of the install's device id, which clear() keeps. */
 const DEVICE_ID = "device_id";
 
 /**
@@ -388,10 +388,10 @@ export class SQLiteStore implements ChatStore {
       for (const m of messages) {
         // A same-version copy replaces the one held when it quotes a newer version of its
         // parent, or the same one and its links last longer, as MemoryStore does. A quote's
-        // version is -1 with none, and higher than any summary when unavailable (ADR-0081).
+        // version is -1 with none, and higher than any summary when unavailable.
         // Each link subquery is when the body's first signed link, its own or its quote's,
         // expires, as a Julian day, NULL when it has none.
-        // Written out, not built, per SEC-6.
+        // Written out, not built.
         await tx.execute(
           `INSERT INTO messages (conversation_id, id, seq, version, body) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (conversation_id, id) DO UPDATE
@@ -654,7 +654,7 @@ export class SQLiteStore implements ChatStore {
   /**
    * Deletes everything, then rebuilds the file so no trace of it is left: SQLite only marks
    * deleted content free, where it can be recovered, and VACUUM rewrites the file from
-   * what remains (ADR-0030).
+   * what remains.
    */
   async clear(): Promise<void> {
     await this.#serial(async () => {

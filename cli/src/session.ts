@@ -138,8 +138,8 @@ export class Session {
 
   /**
    * The SDK client for the credential, after the live check, so nobody reaches live by
-   * accident (ADR-0051): a live key acts only with --live, and a browser sign-in reaches
-   * live only with --live, when its sign-in and the organization allow it (ADR-0052).
+   * accident: a live key acts only with --live, and a browser sign-in reaches
+   * live only with --live, when its sign-in and the organization allow it.
    * With `testOnly`, the command's name, live is refused outright. Prints the context line.
    */
   async connect(o: { testOnly?: string } = {}): Promise<Connected> {

@@ -1,5 +1,5 @@
-// The store's encryption key, made once per install and kept in the phone's secure storage
-// (ADR-0030, #350). The adapters in keychain.ts and expo-secure-store.ts pass in how their
+// The store's encryption key, made once per install and kept in the phone's secure storage.
+// The adapters in keychain.ts and expo-secure-store.ts pass in how their
 // library reads and saves it, so the package takes no dependency on either.
 
 import { open } from "@op-engineering/op-sqlite";
@@ -12,7 +12,7 @@ const RAW_KEY = /^x'[0-9a-f]{64}'$/;
 
 /**
  * 32 random bytes as a raw SQLCipher key. React Native has no Web Crypto unless the app adds
- * it (ADR-0030), so the bytes come from SQLite's randomblob(), which the phone's own random
+ * it, so the bytes come from SQLite's randomblob(), which the phone's own random
  * source seeds, on a database held in memory.
  */
 export async function randomKey(): Promise<string> {

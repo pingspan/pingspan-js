@@ -1,4 +1,4 @@
-// Unit tests for a conversation's snapshot (ADR-0058): what the device holds shows first,
+// Unit tests for a conversation's snapshot: what the device holds shows first,
 // the server's page adds to it, a queued send keeps its row once stored, rows that did not
 // change keep their identity, and a burst of events is one notification.
 import assert from "node:assert/strict";

@@ -1,4 +1,4 @@
-// The notifications adapter for Notifee (ADR-0030): `applyReadPush(data,
+// The notifications adapter for Notifee: `applyReadPush(data,
 // notifeeNotifications(notifee))`. Typed by the calls it makes, so the package takes no
 // dependency on Notifee.
 

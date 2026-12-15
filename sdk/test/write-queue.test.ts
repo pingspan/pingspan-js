@@ -1,4 +1,4 @@
-// Unit tests for the write queue's state machine (ARCH-10, ADR-0030): every allowed
+// Unit tests for the write queue's state machine: every allowed
 // transition, and the ones a state does not take. The e2e suite covers the journeys
 // against a running server; these drive the queue with a scripted dispatcher.
 import assert from "node:assert/strict";
@@ -394,7 +394,7 @@ class CountingStore extends MemoryStore {
   }
 }
 
-test("a new queue reads nothing from the store until a call needs it (#633)", async () => {
+test("a new queue reads nothing from the store until a call needs it", async () => {
   const store = new CountingStore();
   queueOn(store, []);
   await new Promise((r) => setTimeout(r, 10));

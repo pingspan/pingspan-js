@@ -1,5 +1,5 @@
-// Your own sends, edits and deletes shown in the inbox before the server stores them
-// (ADR-0030). While a send waits, the entry shows it as `pending`, the preview in place of
+// Your own sends, edits and deletes shown in the inbox before the server stores them.
+// While a send waits, the entry shows it as `pending`, the preview in place of
 // the latest message, and lists by when it was sent; a failed send shows there until a
 // newer message arrives. A queued edit or delete of the latest message shows on it as the
 // server will make it. The server's copy replaces each once the inbox holds it.

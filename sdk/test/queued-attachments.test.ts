@@ -1,4 +1,4 @@
-// Photos and files queue with their send (ADR-0030): a send that attaches a file on the
+// Photos and files queue with their send: a send that attaches a file on the
 // device (`{ file: { uri } }`) queues offline, shows the file from its URI, and uploads it
 // when the send goes out. The client's file keeper copies a picker's file so it outlives
 // the wait, and the copy is released once the send is stored. A refused upload fails the

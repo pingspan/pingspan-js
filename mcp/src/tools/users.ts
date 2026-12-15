@@ -1,6 +1,6 @@
 // users_upsert, users_get, users_unread_counts, users_set_flags, users_block, users_unblock,
 // presence_settings_get and presence_settings_update: driving adapters over chat.users and
-// chat.presenceSettings (ADR-0004, ADR-0047).
+// chat.presenceSettings.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ChatServer } from "@pingspan/sdk/server";
 import { z } from "zod";

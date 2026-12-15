@@ -1,4 +1,4 @@
-// The expo-file-system keeper (#1113) against a stand-in of the module: it copies a picked
+// The expo-file-system keeper against a stand-in of the module: it copies a picked
 // file into the app's documents, keeps its extension, and deletes the copy on release.
 import assert from "node:assert/strict";
 import { test } from "node:test";

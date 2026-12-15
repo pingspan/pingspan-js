@@ -1,4 +1,4 @@
-// Unit tests for the authorization server's storage (ADR-0042, SEC-2): no token, code,
+// Unit tests for the authorization server's storage: no token, code,
 // session or interaction id is stored as it is, and the library still finds each record by
 // the value it presents. A small in-memory pool stands in for Postgres; the e2e journey
 // (examples/e2e/mcp-hosted.test.ts) runs the whole sign-in against the real table.

@@ -1,5 +1,5 @@
 // Verifies the requests PingSpan sends to the app's own controllers: event webhooks and the
-// pre-send and pre-delete hooks, all signed as Standard Webhooks (ADR-0005). The SDK checks the signature on
+// pre-send and pre-delete hooks, all signed as Standard Webhooks. The SDK checks the signature on
 // the raw body; these guards and parameter decorators put it in Nest's request pipeline.
 import {
   applyDecorators,
@@ -194,7 +194,7 @@ export const VerifyPingSpanBeforeSend = (): MethodDecorator =>
   applyDecorators(UseGuards(PingSpanBeforeSendGuard), HttpCode(HttpStatus.OK));
 
 /**
- * Answers PingSpan's pre-delete hook on this route (ADR-0087): the handler gets what is about
+ * Answers PingSpan's pre-delete hook on this route: the handler gets what is about
  * to be deleted with `@PingSpanBeforeDeleteEvent()` and returns a `BeforeDeleteDecision`,
  * sent as JSON with 200.
  */

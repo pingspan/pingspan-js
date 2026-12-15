@@ -7,7 +7,7 @@ import { type LifecycleOptions, type LifecyclePhase, trackLifecycle } from "./li
 
 /**
  * Closes `client`'s socket when the app goes to the background and opens it again when
- * the app comes back, and reconnects as soon as the network returns (ADR-0030). Call it
+ * the app comes back, and reconnects as soon as the network returns. Call it
  * after `client.connect()`, and call the returned `stop()` before `client.signOut()`.
  */
 export function followAppLifecycle(

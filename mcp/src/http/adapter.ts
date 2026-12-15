@@ -1,11 +1,11 @@
-// The authorization server's storage (ADR-0042): oidc-provider's adapter interface over
+// The authorization server's storage: oidc-provider's adapter interface over
 // one table, mcp_oauth.records, reached as pingspan_mcp. Each record is the library's
 // JSON payload, keyed by its model and id, with the fields the library looks records up
 // by copied into indexed columns, and the time it expires.
 //
 // The library keys a token by its value: an opaque access or refresh token, an
 // authorization code, a session cookie or an interaction id IS the record's id, and its
-// payload repeats it as `jti`. So no value is stored plain (SEC-2), a record's id is the
+// payload repeats it as `jti`. So no value is stored plain, a record's id is the
 // HMAC of its model and id (RecordKeys.storedId) and its `jti` is sealed
 // (RecordKeys.sealJti), as are an interaction's resume URL and session cookie id, which
 // repeat its own id and its session's: a copy of the table opens nothing. Only clients and

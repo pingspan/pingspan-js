@@ -1,4 +1,4 @@
-// Unit tests for Inbox.shown() and Inbox.start() retry semantics (ADR-0058).
+// Unit tests for Inbox.shown() and Inbox.start() retry semantics.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Inbox } from "../dist/esm/inbox.js";
@@ -65,7 +65,7 @@ test("start() called in the microtask immediately after sync() rejects starts a 
   assert.equal(f.calls, 2);
 });
 
-test("message requests waiting for the user are listed apart from the inbox (ADR-0063)", async () => {
+test("message requests waiting for the user are listed apart from the inbox", async () => {
   const data = [
     ["cnv_a", "accepted"],
     ["cnv_p", "pending"],

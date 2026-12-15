@@ -1,8 +1,8 @@
-// The OpenAPI document bundled at build time from openapi/openapi.yaml (API-1), and the
+// The OpenAPI document bundled at build time from openapi/openapi.yaml, and the
 // error catalog in its `x-error-codes` extension. Bundling keeps the docs tools offline and
 // pinned to the API version this server was built against. Redocly also writes a
 // dereferenced copy, so one operation can be served with its schemas inline. Both are
-// parsed with zod at startup, so a spec change this server cannot read fails loudly (TS-10).
+// parsed with zod at startup, so a spec change this server cannot read fails loudly.
 import { z } from "zod";
 import dereferenced from "./gen/openapi.dereferenced.json" with { type: "json" };
 import spec from "./gen/openapi.json" with { type: "json" };
@@ -52,7 +52,7 @@ export interface Operation {
 export const openApiDocument: Record<string, unknown> = spec;
 
 // One node of the spec's schemas: an object of keywords and, for an object schema,
-// `properties`. Read with zod, not a hand-made guard (TS-10).
+// `properties`. Read with zod, not a hand-made guard.
 const SchemaNode = z.record(z.string(), z.unknown());
 const schemas = SchemaNode.parse(dereferenced.components.schemas);
 const parameters = SchemaNode.parse(dereferenced.components.parameters);

@@ -1,4 +1,4 @@
-// The hooks that read: each subscribes to state the SDK keeps (ADR-0058) and adds none of
+// The hooks that read: each subscribes to state the SDK keeps and adds none of
 // its own, so every component on one conversation shares one copy.
 
 import {
@@ -398,8 +398,7 @@ export interface LinkPreviewResult {
   /** The first https link of the text, the one the send previews; null when it has none. */
   url: string | null;
   /**
-   * Undefined while there is no link or no user; `waiting` until the user paused
-   * (ADR-0068).
+   * Undefined while there is no link or no user; `waiting` until the user paused.
    */
   lookup: LinkPreviewLookup | undefined;
 }

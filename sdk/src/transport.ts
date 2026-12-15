@@ -1,5 +1,5 @@
 // The connection under ChatClient: a WebSocket, or a long-poll session of the same chat.v1
-// frames where a network blocks WebSockets (ADR-0070). Both look like a WebSocket to the
+// frames where a network blocks WebSockets. Both look like a WebSocket to the
 // client, so it runs one protocol whichever carries it.
 import { ChatError } from "./errors.js";
 import type { components } from "./gen/openapi.js";
@@ -20,7 +20,7 @@ export interface SocketLike {
 export type Transport = "websocket" | "long_poll";
 
 /**
- * Where the client stands in choosing its transport (ARCH-10). It starts on WebSockets and
+ * Where the client stands in choosing its transport. It starts on WebSockets and
  * counts the sockets in a row that failed to open; it moves to long-polling only when a
  * long-poll session opened, which shows the API host is reachable when sockets are not,
  * and back once a WebSocket opens again.
@@ -172,7 +172,7 @@ interface Outbox {
 }
 
 /**
- * A long-poll session of chat.v1 (ADR-0070) at `url`, the API host's `/v1/realtime`. It
+ * A long-poll session of chat.v1 at `url`, the API host's `/v1/realtime`. It
  * opens with a POST, sends frames in order in batches, one batch at a time, and keeps one
  * poll waiting for the server's frames. Each poll acknowledges the frames the one before
  * it got, so an answer lost on the way comes again, and frames already seen are skipped.

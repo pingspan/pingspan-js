@@ -1,4 +1,4 @@
-// A conversation as a UI shows it, kept current (ADR-0058): the messages delivered and the
+// A conversation as a UI shows it, kept current: the messages delivered and the
 // sends still queued, each with its status, your edits, reactions and deletes still queued
 // shown on their messages, who is typing and the conversation itself, as one immutable snapshot. It
 // is built from the handle's own reads and events, so it shows exactly what the handle
@@ -47,7 +47,7 @@ type Renewal =
   | { kind: "renewing" };
 
 /**
- * Where the list sits (ARCH-10): at the newest messages, where it shows every message
+ * Where the list sits: at the newest messages, where it shows every message
  * held; or on a window jumpTo() read, showing the seqs from `low` to `high`, while it
  * keeps where the newest messages' block starts (`latestLow`, null when it held none)
  * and whether older ones exist past it, to go back to. jumpTo() moves it to a window,
@@ -277,7 +277,7 @@ export class ConversationState {
   #built: ConversationSnapshot | null = null;
   /** How many UIs subscribe: links are renewed only while one does. */
   #subscribers = 0;
-  /** Where the renewal of signed links is: one closed set of states (ARCH-10). */
+  /** Where the renewal of signed links is: one closed set of states. */
   #renewal: Renewal = { kind: "idle" };
   /** Renewals failed in a row, for the backoff. */
   #renewFailures = 0;
@@ -932,7 +932,7 @@ export class ConversationState {
         epoch === this.#epoch && due.some((m) => back.has(m.id) && this.#messages.get(m.id) === m);
       // Links that still look due but last longer than the ones they replace, and have not
       // expired on this device's clock, are working links on a device whose clock runs a
-      // little ahead, as short links show (ADR-0086): renewed again after a short pause
+      // little ahead, as short links show: renewed again after a short pause
       // rather than ever later. Links that look expired already (a clock a day ahead) back
       // off.
       const before = new Map(due.map((m) => [m.id, linksExpireAt(m)]));
@@ -1091,8 +1091,7 @@ export class ConversationState {
 
   /**
    * `m` quoting the newest quote known of its parent: its own, the one the handle learned
-   * from the parent's changes, or the parent itself when shown, which is the most current
-   * (ADR-0081).
+   * from the parent's changes, or the parent itself when shown, which is the most current.
    */
   #withQuote<T extends Message | LocalMessage>(
     m: T,
@@ -1103,7 +1102,7 @@ export class ConversationState {
     >,
   ): T {
     const id = m.parentMessageId;
-    // A deleted reply keeps its parentMessageId but quotes nothing (ADR-0081).
+    // A deleted reply keeps its parentMessageId but quotes nothing.
     if (!id || ("deletedAt" in m && m.deletedAt !== null)) return m;
     const shown = this.#messages.get(id);
     let quote: MessageParent | null = m.parent;

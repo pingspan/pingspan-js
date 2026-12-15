@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.1 (2026-12-15)
+
+
+### Bug Fixes
+
+* **api:** enforce request body size limits in Edge API and Caddy
+
+
+### Build System
+
+* **repo:** drop internal references from the public copy
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @pingspan/sdk bumped to 0.8.2
+
 ## 0.8.0 (2026-12-15)
 
 

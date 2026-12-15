@@ -1,7 +1,7 @@
 {
   "name": "@pingspan/mcp",
   "mcpName": "dev.pingspan/mcp",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "MCP server for PingSpan: lets coding agents build and test a chat integration (test keys only), locally over stdio or hosted over HTTP.",
   "keywords": [
     "pingspan",

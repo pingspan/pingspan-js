@@ -1,8 +1,8 @@
-# OpenAPI lint (API-1). recommended-strict turns every recommended warning into an error.
+# OpenAPI lint. recommended-strict turns every recommended warning into an error.
 extends:
   - recommended-strict
 rules:
-  # Errors are documented once, as the shared `default` response (API-4).
+  # Errors are documented once, as the shared `default` response.
   operation-4xx-response: off
   # The SDK and API are proprietary; there is no license to name.
   info-license: off

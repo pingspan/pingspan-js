@@ -1,4 +1,4 @@
-// A ChatClient touches neither the store nor the network until it is used (#633): a
+// A ChatClient touches neither the store nor the network until it is used: a
 // framework may create a client and throw it away, as React does with a state initializer
 // under StrictMode, and that client must not clear the store the kept one uses.
 import assert from "node:assert/strict";

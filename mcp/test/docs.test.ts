@@ -1,5 +1,5 @@
 // docs_search and docs_read over an in-memory connection, against a stand-in for the docs
-// host's fetch: the published docs' search index only exists in production (ADR-0049).
+// host's fetch: the published docs' search index only exists in production.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";

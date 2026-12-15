@@ -1,7 +1,6 @@
-// The hosted server's log (ADR-0078): one JSON object per line on stderr, as pino writes it,
+// The hosted server's log: one JSON object per line on stderr, as pino writes it,
 // with the level as its name ("level":"error"), which the hosts' log collector reads as the
-// line's severity (deploy/host/logs.yaml). Stdout stays free, as for every MCP entry point
-// (MCP-8).
+// line's severity (deploy/host/logs.yaml). Stdout stays free, as for every MCP entry point.
 import { pino } from "pino";
 
 export type Log = pino.Logger;

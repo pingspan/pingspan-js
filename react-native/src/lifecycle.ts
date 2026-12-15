@@ -1,11 +1,11 @@
-// The app's lifecycle drives the client's socket (ADR-0030): it closes in the background,
+// The app's lifecycle drives the client's socket: it closes in the background,
 // once the user's writes are answered or a few seconds have passed, and opens again in the
 // foreground. iOS's `inactive` (the notification center, an incoming call) keeps it open
 // but tells the server the app is not on screen, so pushes still reach the device. While
 // the app is on screen, the network coming back reconnects at once instead of after the
 // rest of the backoff.
 //
-// The phases, one closed set with every move in TRANSITIONS (ARCH-10):
+// The phases, one closed set with every move in TRANSITIONS:
 //
 //   foreground --inactive--> covered --active--> foreground
 //   foreground | covered --background--> draining --settled--> background

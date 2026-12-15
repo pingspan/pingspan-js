@@ -1,4 +1,4 @@
-// The store port (ARCH-4, ADR-0030): where a ChatClient keeps the messages it delivered,
+// The store port: where a ChatClient keeps the messages it delivered,
 // where delivery continues and the writes the server has not answered yet. A device shows
 // what it holds at once and, with a store that outlives the app, catches up after a
 // restart from where it stopped and sends what the user wrote while offline. MemoryStore
@@ -21,7 +21,7 @@ export interface SyncPosition {
   feedVersion: number;
 }
 
-/** The inbox a store holds, to show before the network answers (ADR-0030). */
+/** The inbox a store holds, to show before the network answers. */
 export interface StoredInbox {
   /** The entries held, as the server sent them, newest activity first. */
   entries: InboxEntry[];
@@ -66,8 +66,8 @@ export interface ChatStore {
   message?(conversationId: string, messageId: string): Promise<Message | null>;
   /**
    * Adds messages, or replaces those held with a newer copy: a newer
-   * version, or the same version read later that quotes a newer version of its parent
-   * (ADR-0081), or quotes the same one and has signed links (`Attachment.expiresAt`) that
+   * version, or the same version read later that quotes a newer version of its parent,
+   * or quotes the same one and has signed links (`Attachment.expiresAt`) that
    * last longer. Never an older one.
    */
   saveMessages(messages: readonly Message[]): Promise<void>;
@@ -135,7 +135,7 @@ export function underlyingStore(store: ChatStore): ChatStore | Promise<ChatStore
 /**
  * @internal The store a client uses for `store`: the deferred one of a promise, and for a
  * store a promise already opened, that promise's deferred store, so a client given the
- * promise and one given what it opened take the store over from each other (#652).
+ * promise and one given what it opened take the store over from each other.
  */
 export function storeFor(store: ChatStore | Promise<ChatStore>): ChatStore {
   if ("then" in store) return deferredStore(store);
@@ -192,9 +192,9 @@ function deferredStore(opening: Promise<ChatStore>): ChatStore {
 
 /** How many messages MemoryStore keeps per conversation unless told otherwise. */
 const MEMORY_LIMIT = 500;
-/** How many conversations MemoryStore keeps unless told otherwise (ADR-0030). */
+/** How many conversations MemoryStore keeps unless told otherwise. */
 const MEMORY_CONVERSATIONS = 100;
-/** How many inbox entries a store keeps unless told otherwise (ADR-0030). */
+/** How many inbox entries a store keeps unless told otherwise. */
 const INBOX_ENTRIES = 1000;
 
 /**

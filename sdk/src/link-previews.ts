@@ -1,4 +1,4 @@
-// Link previews for a composer (ADR-0068): the preview of the first https link of the text
+// Link previews for a composer: the preview of the first https link of the text
 // being written, looked up once the user pauses, so the message shows it at the send.
 // PingSpan fetches the page; the device only asks PingSpan.
 
@@ -10,11 +10,11 @@ import { type LinkPreview, renewDueAt } from "./types.js";
 const LOOKUP_DELAY_MS = 500;
 /** The most links kept that no composer follows; the oldest go first. */
 const MAX_KEPT = 50;
-/** How long PingSpan keeps a page that gave nothing before it reads it again (ADR-0068). */
+/** How long PingSpan keeps a page that gave nothing before it reads it again. */
 const NOTHING_KEPT_MS = 60 * 60_000;
 
 /**
- * Where the lookup of one link stands (ARCH-10): `waiting` while the user may still be
+ * Where the lookup of one link stands: `waiting` while the user may still be
  * typing it, `loading` while PingSpan reads the page, `ready` with the preview (null when
  * the page gave nothing to show, or link previews are off), `error` when the lookup
  * failed, such as `rate_limited` past 60 lookups a minute. A failed lookup is not retried
@@ -189,7 +189,7 @@ export class LinkPreviews {
 const TRAILING = new Set([".", ",", ";", ":", "!", "?", "'", '"']);
 // A link runs to the next space or character that never appears unquoted in a URL, or to
 // CJK or full-width punctuation, which a text written without spaces puts right after a
-// link. The same rule PingSpan uses at the send (ADR-0068).
+// link. The same rule PingSpan uses at the send.
 const LINK = /https:\/\/[^\s<>"`{}|\\^　-〿！-／：-＠]+/iu;
 
 /**

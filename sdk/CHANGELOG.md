@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2 (2026-12-15)
+
+
+### Build System
+
+* **repo:** drop internal references from the public copy
+
 ## 0.8.1 (2026-12-15)
 
 

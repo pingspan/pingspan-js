@@ -1,6 +1,6 @@
-// Startup configuration from the environment (SEC-1), validated with zod. The MCP server
-// runs against the test environment only until key scopes exist (ADR-0004), so a live key
-// is refused here. Every message is fixed text: none repeats the key (SEC-2).
+// Startup configuration from the environment, validated with zod. The MCP server
+// runs against the test environment only until key scopes exist, so a live key
+// is refused here. Every message is fixed text: none repeats the key.
 import { z } from "zod";
 import { DEFAULT_DOCS_URL } from "./docs.js";
 

@@ -1,6 +1,6 @@
 // The webhook, pre-send and pre-delete hook decorators in a real Nest HTTP server, on Express and on
 // Fastify, run against each Nest major the package supports, as test/cases.ts is. Requests
-// are signed the Standard Webhooks way (ADR-0005), as Chat Core signs them.
+// are signed the Standard Webhooks way, as Chat Core signs them.
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { test } from "node:test";

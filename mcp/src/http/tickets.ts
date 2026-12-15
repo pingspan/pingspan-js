@@ -1,5 +1,5 @@
-// The short-lived HS256 JWTs the hosted server and the Edge API pass under MCP_SECRET
-// (ADR-0042), each with an audience of its own so none passes for another. The Edge API
+// The short-lived HS256 JWTs the hosted server and the Edge API pass under MCP_SECRET,
+// each with an audience of its own so none passes for another. The Edge API
 // reads and writes the same three (api/internal/app/agent_connections.go).
 import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
@@ -15,7 +15,7 @@ const CONNECTION_TOKEN_TTL_SECONDS = 300;
 /** The prefix the Edge API tells a connection token by. */
 const CONNECTION_TOKEN_PREFIX = "ac_";
 
-/** A consent ticket's own claims, as the Edge API signs them (TS-10). */
+/** A consent ticket's own claims, as the Edge API signs them. */
 const ConsentClaims = z.object({
   sub: z.string().min(1),
   interaction: z.string(),

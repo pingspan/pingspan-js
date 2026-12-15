@@ -1,4 +1,4 @@
-// The file keeper for queued sends on expo-file-system (#1113): `files:
+// The file keeper for queued sends on expo-file-system: `files:
 // expoFileKeeper(FileSystem)`. A send that attaches a file on the device waits in the
 // queue, maybe across restarts, and an image picker's file is often in a cache the system
 // clears, so the keeper copies it into the app's own documents first. Typed by the calls

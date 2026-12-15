@@ -34,7 +34,7 @@ export interface Message {
   parentMessageId: string | null;
   /**
    * The message this one replies to, as you may see it, so a reply shows its quote however
-   * old the parent is (ADR-0081): a summary, `{ id, unavailable: true }` when you may not
+   * old the parent is: a summary, `{ id, unavailable: true }` when you may not
    * see the parent, or null when the message replies to nothing or is deleted (and from a
    * server before quotes). `handle.state` keeps it current from the parent's own changes.
    */
@@ -69,7 +69,7 @@ export interface Message {
   /** The members' reactions, in the order they were added. */
   reactions: Reaction[];
   /**
-   * The preview of the first https link of the text, or null (ADR-0068). PingSpan fetched
+   * The preview of the first https link of the text, or null. PingSpan fetched
    * the page, so no member's device contacted the site. When the page was not fetched
    * yet at the send, it comes later as `message.updated` with this set. Null when the
    * text has no https link, the page gave nothing to show, the send set
@@ -174,7 +174,7 @@ export interface ConversationEventPage {
 /**
  * A file attached to a message. `external` files live in your own storage; `managed` files
  * were uploaded to PingSpan (`upload()`); `cloudflare_images` and `cloudflare_stream` files
- * are in your own media service, named by `key` (ADR-0084). The `url` and `thumbnailUrl`
+ * are in your own media service, named by `key`. The `url` and `thumbnailUrl`
  * of managed and media service files are signed links that work until `expiresAt`, a day
  * after the message was read unless the environment signs shorter links
  * (`attachmentLinkTtlSeconds`); a Stream video's last at most just under 24 hours.
@@ -220,12 +220,12 @@ export interface Attachment {
   durationMs: number | null;
   /**
    * Your app's labels for the file, such as `nudity` or `spoiler`, which your pre-send
-   * hook or your server set (ADR-0062); empty when it has none. PingSpan gives them no
+   * hook or your server set; empty when it has none. PingSpan gives them no
    * meaning: your app decides what each does, such as blurring the file until tapped.
    */
   labels: string[];
   /**
-   * The file's view policy and who opened it (ADR-0085), the same for every member;
+   * The file's view policy and who opened it, the same for every member;
    * absent when it has none. While it is present a member's `url` and `thumbnailUrl` are
    * empty strings and `expiresAt` is null: open the file with
    * `conversation.openAttachment()` to get its links for one window. The sender's own
@@ -234,7 +234,7 @@ export interface Attachment {
   view?: AttachmentView;
   /**
    * A Cloudflare Images or Stream file still `processing` in your service, or `failed`
-   * there (issue #1079); absent once it is ready. While present, `url` and
+   * there; absent once it is ready. While present, `url` and
    * `thumbnailUrl` are empty strings and `expiresAt` is null: draw a placeholder until a
    * `message.updated` event brings the ready file.
    */
@@ -242,7 +242,7 @@ export interface Attachment {
 }
 
 /**
- * Who may see a file and for how long (ADR-0085): each member opens it in a window of
+ * Who may see a file and for how long: each member opens it in a window of
  * `openSeconds` from each open, `maxOpens` times (1 is view once), until it closes.
  */
 export interface ViewPolicy {
@@ -319,14 +319,14 @@ export interface ExternalAttachmentInput {
  */
 export interface ManagedAttachmentInput {
   fileId: string;
-  /** Withholds the file's links from members until each opens it (ADR-0085). */
+  /** Withholds the file's links from members until each opens it. */
   viewPolicy?: ViewPolicy;
 }
 
-/** The media services whose files a message can name by id (ADR-0084). */
+/** The media services whose files a message can name by id. */
 export type MediaServiceName = "cloudflare_images" | "cloudflare_stream";
 
-/** A media service file's state in your Cloudflare account (issue #1079). */
+/** A media service file's state in your Cloudflare account. */
 export type MediaFileState = "processing" | "ready" | "failed";
 
 /**
@@ -345,15 +345,15 @@ export interface MediaServiceAttachmentInput {
   width?: number;
   height?: number;
   durationMs?: number;
-  /** Withholds the file's links from members until each opens it (ADR-0085). */
+  /** Withholds the file's links from members until each opens it. */
   viewPolicy?: ViewPolicy;
 }
 
 /**
  * A file on the device, such as the file:// or content:// URI an image picker answers, to
  * upload to PingSpan when its send goes out: the send queues offline with it, shows it from
- * `file.uri` once the client's `files` keeper has copied it, and uploads it at replay
- * (ADR-0030). Only `ChatClient` sends it;
+ * `file.uri` once the client's `files` keeper has copied it, and uploads it at replay.
+ * Only `ChatClient` sends it;
  * give the client a `files` keeper so a picker's temporary file outlives the wait.
  */
 export interface LocalAttachmentInput {
@@ -362,7 +362,7 @@ export interface LocalAttachmentInput {
   name?: string;
   /** The file's media type, as `upload()` takes it; defaults to what the platform reads. */
   contentType?: string;
-  /** Withholds the file's links from members until each opens it (ADR-0085). */
+  /** Withholds the file's links from members until each opens it. */
   viewPolicy?: ViewPolicy;
 }
 
@@ -559,7 +559,7 @@ export const isNewerCopy = (
   held: { version: number } & Linked,
 ): boolean => {
   if (m.version !== held.version) return m.version > held.version;
-  // A change to the parent does not change the reply's version (ADR-0081): the same version
+  // A change to the parent does not change the reply's version: the same version
   // read later may quote a newer parent.
   if (isNewerQuote(m.parent, held.parent)) return true;
   if (isNewerQuote(held.parent, m.parent)) return false;
@@ -819,7 +819,7 @@ export const toReport = (r: S["Report"]): Report => ({
   reason: r.reason,
   note: r.note,
   message: r.message && toMessage(r.message),
-  // A server from before message versions (ADR-0065) leaves the field out.
+  // A server from before message versions leaves the field out.
   messageVersions: (r.message_versions ?? []).map(toMessageVersion),
   context: r.context.map(toMessage),
   createdAt: r.created_at,
@@ -896,12 +896,12 @@ export const toMessage = (m: WireMessage): Message => ({
   text: m.text,
   attachments: m.attachments.map(toAttachment),
   parentMessageId: m.parent_message_id,
-  // A server from before quotes (ADR-0081) leaves the field out.
+  // A server from before quotes leaves the field out.
   parent: m.parent ? toMessageParent(m.parent) : null,
   metadata: m.metadata,
   mentionedUserIds: m.mentioned_user_ids,
   mentionAll: m.mention_all,
-  // A server from before silent sends (ADR-0065) leaves the field out.
+  // A server from before silent sends leaves the field out.
   silent: m.silent ?? false,
   moderation: m.moderation,
   moderationSkipped: m.moderation_skipped,
@@ -909,7 +909,7 @@ export const toMessage = (m: WireMessage): Message => ({
   editedAt: m.edited_at,
   deletedAt: m.deleted_at,
   reactions: m.reactions.map(toReaction),
-  // A server from before link previews (ADR-0068) leaves the field out.
+  // A server from before link previews leaves the field out.
   linkPreview: m.link_preview ? toLinkPreview(m.link_preview) : null,
 });
 
@@ -1257,7 +1257,7 @@ export interface SigningKey {
 }
 
 /**
- * The environment's connection to a bucket of yours (ADR-0056): new managed files go there
+ * The environment's connection to a bucket of yours: new managed files go there
  * instead of PingSpan's store. Its secret key is never returned.
  */
 export interface StorageConnection {
@@ -1297,7 +1297,7 @@ export interface StorageRoleTrust {
 }
 
 /**
- * The keys PingSpan signs a media service's links with (ADR-0084), without their secret:
+ * The keys PingSpan signs a media service's links with, without their secret:
  * `cloudflareImages` for Images, `cloudflareStream` for Stream.
  */
 export interface MediaService {
@@ -1498,19 +1498,19 @@ export interface Environment {
    */
   sendsPaused: boolean;
   /**
-   * Whether clients see which users are online (ADR-0047). Off, sockets show no one
+   * Whether clients see which users are online. Off, sockets show no one
    * online and a client's follow is refused with `presence_disabled`.
    */
   presenceEnabled: boolean;
   /**
-   * Whether PingSpan previews the first https link of each message (ADR-0068). Off, no
+   * Whether PingSpan previews the first https link of each message. Off, no
    * new message gets a preview and `linkPreview` lookups answer null.
    */
   linkPreviews: boolean;
   /**
-   * The unread total a push puts on the app icon (ADR-0071): `messages`, or
+   * The unread total a push puts on the app icon: `messages`, or
    * `conversations`, how many of the user's conversations are unread. Every push carries
-   * all the totals either way. It may gain values (API-2).
+   * all the totals either way. It may gain values.
    */
   pushBadge: "messages" | "conversations" | (string & {});
   /**
@@ -1782,7 +1782,7 @@ export interface Storage {
   uploadsPaused: boolean;
 }
 
-/** Which messages push to a user: all, only those that mention them, or none (ADR-0061). */
+/** Which messages push to a user: all, only those that mention them, or none. */
 export type PushLevel = "all" | "mentions" | "none";
 
 /**
@@ -1794,7 +1794,7 @@ export interface PushSettings {
   hidePreviews: boolean;
   /**
    * The user's language, a BCP 47 tag such as `pt-BR`, or null. Pushes use the template
-   * saved for it, falling back to `pt`, then the template without a language (ADR-0069).
+   * saved for it, falling back to `pt`, then the template without a language.
    */
   locale: string | null;
   /** Which messages push in the conversations the user is in. */

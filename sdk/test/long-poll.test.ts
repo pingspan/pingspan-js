@@ -1,4 +1,4 @@
-// The long-poll fallback (ADR-0070) against a stand-in for Core's /v1/realtime: a client
+// The long-poll fallback against a stand-in for Core's /v1/realtime: a client
 // whose WebSockets never open moves to long-polling after two failed opens, speaks
 // chat.v1 there, skips frames a poll sends again, and moves back once a socket opens.
 import assert from "node:assert/strict";

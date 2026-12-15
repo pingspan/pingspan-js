@@ -6,7 +6,7 @@
 //  - keep the latest version per message and drop an edit already held; after a
 //    reconnect, read the change feed for the edits made while offline,
 //  - acknowledge received messages at most once per half second per conversation, with
-//    the highest seq, so a fast stream of messages costs a few ack frames (ADR-0032),
+//    the highest seq, so a fast stream of messages costs a few ack frames,
 //  - reconnect with exponential backoff and full jitter, resending unacknowledged sends
 //    with the same client_message_id so retries never duplicate,
 //  - when the server sends `reconnect` before it closes (1012, 4008, 4009, 4029), wait its
@@ -131,13 +131,13 @@ interface WireReadReceipt {
 }
 type ConnectionState = "connecting" | "connected" | "offline";
 
-/** The close code Core sends when the socket's user token expires (README, SEC-4). */
+/** The close code Core sends when the socket's user token expires (README). */
 const TOKEN_EXPIRED = 4001;
-/** How often collected acks go out: as often as Core stores them (ADR-0032). */
+/** How often collected acks go out: as often as Core stores them. */
 const ACK_INTERVAL_MS = 500;
 /**
  * The most ack frames sent per interval: 10 a second, half of the socket's 20 frames a
- * second (ADR-0032), leaving the rest for sends, reads, typing and pings.
+ * second, leaving the rest for sends, reads, typing and pings.
  */
 const ACKS_PER_INTERVAL = 5;
 /** The close code for a socket that may not stay open, such as a deactivated user's. */
@@ -154,7 +154,7 @@ interface WireTyping {
 
 /**
  * How often typing() refreshes a `start`. Core forwards at most one per 2 seconds per
- * conversation (issue #78), a `stop` in between included; refreshing a little slower keeps
+ * conversation, a `stop` in between included; refreshing a little slower keeps
  * network jitter from making Core drop one, and two refreshes still fit in the expiry.
  */
 const TYPING_INTERVAL_MS = 3_000;
@@ -479,7 +479,7 @@ interface ConversationEvents {
   /**
    * A message replies quote changed: it was edited, relabeled or deleted, whether you hold
    * it or not. Update the `parent` of each reply whose `parentMessageId` is its `id`, as
-   * `handle.state` does; this is the newest quote of it (ADR-0081).
+   * `handle.state` does; this is the newest quote of it.
    */
   "quote.updated": QuotedMessage;
   /** A send was queued, merged with an edit, or changed status; see pending(). */
@@ -683,7 +683,7 @@ export class ChatClient {
     // Nothing here touches the store or the network, like TanStack Query's QueryClient: a
     // framework may create a client and throw it away, as React does with a state
     // initializer under StrictMode, and that client must not clear the store the kept one
-    // uses (#633). The store is first read on connect(), conversation(), a send or a read.
+    // uses. The store is first read on connect(), conversation(), a send or a read.
     this.#store = storeFor(opts.store ?? new MemoryStore());
     this.#userId = opts.userId;
     const owned = ownedWrites(
@@ -712,7 +712,7 @@ export class ChatClient {
    * writing to it, and the store work it started ends before this one reads or clears
    * anything. Without this, a page load of the old user still in flight when a new
    * user's client checks the store's owner would save the old user's messages into a
-   * store now marked as the new user's (#652). Then checks the owner (see `userId`).
+   * store now marked as the new user's. Then checks the owner (see `userId`).
    */
   async #claim(): Promise<boolean> {
     this.#claimSeq = ++claims;
@@ -914,7 +914,7 @@ export class ChatClient {
    */
   async signOut(): Promise<void> {
     // First, so a handle opened from here on saves nothing. The frames still queued are
-    // discarded, not sent (ADR-0030): their sends reject, as do later sends and connects.
+    // discarded, not sent: their sends reject, as do later sends and connects.
     this.#signedOut = true;
     this.#inbox.unread.stop();
     this.#fail(
@@ -1075,7 +1075,7 @@ export class ChatClient {
   setAppState(state: AppState): void {
     this.#appState = state;
     // Acks collected so far belong to the state they were received in. Only an interval's
-    // worth goes now: flushing them all could empty the socket's frame bucket (ADR-0032),
+    // worth goes now: flushing them all could empty the socket's frame bucket,
     // and Core drops a refused app_state, leaving it with the old state. The rest go out
     // paced, under the new state.
     this.#flushAcks();
@@ -1158,7 +1158,7 @@ export class ChatClient {
     return toPushSettings(data);
   }
 
-  /** The signed-in user's presence settings (ADR-0047). */
+  /** The signed-in user's presence settings. */
   async presenceSettings(): Promise<PresenceSettings> {
     const { data } = await request<S["PresenceSettings"]>(
       this.#http,
@@ -1186,14 +1186,14 @@ export class ChatClient {
 
   /**
    * Whether the users the app follows are online: follow the users a screen shows, and
-   * the client keeps their presence current, across reconnects (ADR-0047).
+   * the client keeps their presence current, across reconnects.
    */
   get presence(): Presence {
     return this.#presence;
   }
 
   /**
-   * The previews of the links the user writes (ADR-0068): follow the composer's first
+   * The previews of the links the user writes: follow the composer's first
    * https link (`firstLink(text)`) while it shows, and `linkPreviews.state` holds its
    * preview once the user paused. Send with `skipLinkPreview` when they dismissed it.
    */
@@ -1226,7 +1226,7 @@ export class ChatClient {
    * still what the edit was made from (only a reaction moved it), the edit goes again on
    * the new version, with a new key since its precondition changed; if they already are
    * what the edit asks for, an earlier attempt applied it. Otherwise the refusal stands,
-   * and the app shows the message as the server has it (ADR-0030, ADR-0033).
+   * and the app shows the message as the server has it.
    */
   async #sendEdit(w: Extract<QueuedWrite, { kind: "edit" }>, path: string): Promise<Message> {
     const patch = (version: number | null, key: string) => {
@@ -1580,7 +1580,7 @@ export class ChatClient {
   }
 
   /**
-   * The send's attachments with each file on the device uploaded (ADR-0030): created now,
+   * The send's attachments with each file on the device uploaded: created now,
    * not when the user picked it, since an unattached file expires an hour after creation.
    * A file uploaded earlier in this run is attached again while it has 10 minutes left. A
    * refused upload (too large, past the storage limit, unreadable) refuses the send; a
@@ -1681,7 +1681,7 @@ export class ChatClient {
 
   /**
    * @internal This device has the conversation's messages up to `seq`. Acks are sent at
-   * most once per half second, as Core stores them (ADR-0032), one per conversation with
+   * most once per half second, as Core stores them, one per conversation with
    * its highest seq and a few conversations at a time, so receiving fast never runs into
    * the socket's frame limit. Acks collected while offline go out after the next welcome.
    */
@@ -1903,7 +1903,7 @@ export class ChatClient {
 
   /**
    * The connection to open: a WebSocket, falling back to a long-poll session as the
-   * `transport` option says (ADR-0070), or a long-poll session once the client moved there.
+   * `transport` option says, or a long-poll session once the client moved there.
    */
   #socket(token: string): SocketLike {
     // The token rides in the subprotocol header, not the URL, so it stays out of proxy logs.
@@ -2174,7 +2174,7 @@ export class ChatClient {
         return;
       }
       case "reconnect": {
-        // Followed by the close; an unknown reason waits like any other (API-2).
+        // Followed by the close; an unknown reason waits like any other.
         const d = frame.d as Partial<S["SocketReconnect"]> | undefined;
         const ms = d?.retry_after_ms;
         if (typeof ms === "number" && Number.isFinite(ms) && ms >= 0) this.#advisedWaitMs = ms;
@@ -2301,7 +2301,7 @@ export class ConversationHandle {
   /** Messages held only from loadBefore(): their changes update the store, never add to it. */
   readonly #olderOnly = new Set<string>();
   /**
-   * The newest quote known of each message a held reply quotes (ADR-0081): from the
+   * The newest quote known of each message a held reply quotes: from the
    * replies' own summaries, then from the parent's changes, held or not, which keep it
    * current and come as `quote.updated`.
    */
@@ -2895,7 +2895,7 @@ export class ConversationHandle {
    * `mentionAll` (owners and admins only) mention members: they count it in their
    * `mentionCount`, and it pushes to them even when they chose `notify` `mentions`.
    * `skipLinkPreview` gives it no link preview, as when the user dismissed the one the
-   * composer showed (ADR-0068). The send goes into the write queue first,
+   * composer showed. The send goes into the write queue first,
    * so it survives being offline and an app restart: `message.pending` shows it at once
    * with status `queued`, then `sending` once it is on the wire. Resolves with the stored
    * message, which the handle also emits as `message.new` once, and names as `message.sent`. A refused send rejects, turns
@@ -3027,8 +3027,8 @@ export class ConversationHandle {
 
   /**
    * The quote a send replying to `messageId` shows while queued: from the messages
-   * `handle.state` shows or a reply held quotes, then from the store, never the network
-   * (ADR-0081). Null when none holds it; the stored message brings the server's.
+   * `handle.state` shows or a reply held quotes, then from the store, never the network.
+   * Null when none holds it; the stored message brings the server's.
    */
   async #quoteFor(messageId: string): Promise<MessageParent | null> {
     const shown = this.#state?.held(messageId);
@@ -3347,7 +3347,7 @@ export class ConversationHandle {
   }
 
   /**
-   * Removes the link preview of one of your own messages for good (ADR-0068): an edit no
+   * Removes the link preview of one of your own messages for good: an edit no
    * longer brings one back, and every member's devices get `message.updated`. Resolves
    * with the message after it. Removing a removed preview changes nothing.
    */
@@ -3364,7 +3364,7 @@ export class ConversationHandle {
   }
 
   /**
-   * Opens a file whose `view` withholds its links (ADR-0085) and resolves with them. The
+   * Opens a file whose `view` withholds its links and resolves with them. The
    * first call opens a window of the policy's `openSeconds`; calls while its links are
    * valid open nothing and resolve with the same links, so a retry or a slow network
    * costs no open. After that, each call opens the next window while `opensLeft` allows,
@@ -3866,7 +3866,7 @@ export class ConversationHandle {
     if (m.version <= held) return;
     this.#hold(m);
     emit();
-    // The store keeps the latest messages only (ADR-0058): an older page's change updates a
+    // The store keeps the latest messages only: an older page's change updates a
     // copy it holds and adds none.
     this.#save((store) =>
       this.#olderOnly.has(m.id) ? store.saveChanges([m]) : store.saveMessages([m]),

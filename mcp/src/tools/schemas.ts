@@ -1,7 +1,7 @@
-// Schemas and mappers shared by the data tools (ADR-0004). Inputs take their constraints
+// Schemas and mappers shared by the data tools. Inputs take their constraints
 // from openapi/openapi.yaml through specValue, so an agent gets a precise error before any
-// request; the API validates again (SEC-5). Outputs put every free-text field under
-// untrusted_content (MCP-6).
+// request; the API validates again. Outputs put every free-text field under
+// untrusted_content.
 import type { Conversation, LinkPreview, Message, User } from "@pingspan/sdk/server";
 import { z } from "zod";
 import { specNumber, specPattern } from "../openapi.js";
@@ -83,7 +83,7 @@ export const conversationOut = z.object({
     .string()
     .describe("direct (two members) or group (1 to 100 members your server manages)."),
   state: z.enum(["active", "frozen", "archived", "deleted"]),
-  // A string, not an enum: PingSpan may add reasons within v1 (API-2), and an enum here
+  // A string, not an enum: PingSpan may add reasons within v1, and an enum here
   // would fail the tool's output for one this version does not list.
   frozen_reason: z
     .string()
@@ -208,7 +208,7 @@ export const inboxEntryOut = z.object({
   conversation: conversationOut,
   member: z
     .object({
-      // A string, not an enum: PingSpan may add statuses within v1 (API-2).
+      // A string, not an enum: PingSpan may add statuses within v1.
       status: z
         .string()
         .describe("accepted, or pending or declined for a message request waiting for them."),

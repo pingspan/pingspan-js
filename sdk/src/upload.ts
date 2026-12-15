@@ -1,4 +1,4 @@
-// Uploads a file to PingSpan's storage (ADR-0050): createFile declares it, its bytes go
+// Uploads a file to PingSpan's storage: createFile declares it, its bytes go
 // straight to the object store with a PUT to the presigned URL, and completeFile checks
 // them. ChatClient and ChatServer share it.
 import { ChatError } from "./errors.js";

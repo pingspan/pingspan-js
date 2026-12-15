@@ -1,6 +1,6 @@
 // Mappers for the server-only resources (keys, environments, webhooks, push, usage, user
 // exports). They live apart from types.ts, which client.ts imports, so app bundles do not
-// carry them (ADR-0045).
+// carry them.
 import type { components } from "./gen/openapi.js";
 import {
   type ActiveUsers,

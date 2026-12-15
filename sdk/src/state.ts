@@ -1,4 +1,4 @@
-// Reactive state the SDK keeps for a UI to read (ADR-0058): a value read with get() and a
+// Reactive state the SDK keeps for a UI to read: a value read with get() and a
 // subscribe() that says when it changed. React reads it with useSyncExternalStore; any
 // other UI can do the same with its own binding.
 
@@ -63,7 +63,7 @@ export class State<T> implements ReadableState<T> {
 }
 
 /**
- * Where a first read stands (ARCH-10): `idle` before it starts, `loading` while nothing is
+ * Where a first read stands: `idle` before it starts, `loading` while nothing is
  * shown, `ready` once something is, and `error` when it failed with nothing to show. A
  * failure while ready stays ready, with the error beside it.
  */

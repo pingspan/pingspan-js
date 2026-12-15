@@ -1,5 +1,5 @@
 // seed_test_data: the one composite tool. It runs many SDK writes in order, so it alone
-// reports progress, stops on cancellation and explains a failure part-way (ADR-0004).
+// reports progress, stops on cancellation and explains a failure part-way.
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ChatError, type ChatServer } from "@pingspan/sdk/server";

@@ -1,10 +1,10 @@
-// The signed-in user's unread totals (ADR-0071), kept current for a badge: unread
+// The signed-in user's unread totals, kept current for a badge: unread
 // messages, unread conversations and unread mentions over the conversations the inbox
 // shows and the user has not muted, as the server counts them (getMyUnreadCounts). They
 // are read on start, after every reconnect, and once after a burst of inbox changes, so
 // an app badges without loading every conversation. A store that outlives the app keeps
 // the last totals the server counted, so a badge shows offline, with your own reads and
-// unread marks counted over them until the server counts again (ADR-0030).
+// unread marks counted over them until the server counts again.
 
 import type { ChatClient } from "./client.js";
 import type { components } from "./gen/openapi.js";

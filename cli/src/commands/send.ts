@@ -29,7 +29,7 @@ export async function send(
   const from = testUser(o.from);
   if (!from) throw usageError(`--from is ${ALICE.name} or ${BOB.name}.`, "invalid_flag");
   const to = from === ALICE ? BOB : ALICE;
-  // The CLI's test data is for test environments only (ADR-0051).
+  // The CLI's test data is for test environments only.
   const { chat } = await s.connect({ testOnly: "send" });
   const out = s.out;
   const pair = await ensurePair(chat);

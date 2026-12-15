@@ -276,7 +276,7 @@ export async function run(argv: string[], io: Streams): Promise<number> {
   }
 }
 
-/** A message with every secret key in it masked: commander repeats what was typed (CLI-5). */
+/** A message with every secret key in it masked: commander repeats what was typed. */
 const redactKeys = (s: string): string => s.replace(/sk_(test|live)_[A-Za-z0-9]+/g, maskKey);
 
 function toCliError(e: unknown, program: Command): CliError {

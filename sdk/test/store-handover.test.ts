@@ -1,4 +1,4 @@
-// One client reads and writes a store at a time (#652): when a new user's client starts
+// One client reads and writes a store at a time: when a new user's client starts
 // using a store, the client before it stops writing to it, and the store work it started
 // ends before the new client checks the store's owner. Otherwise a page load of the old
 // user still in flight lands in a store now marked as the new user's.

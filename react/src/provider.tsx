@@ -119,7 +119,7 @@ interface Run {
   /** The latest `token` prop while this client is the provider's. */
   token: { current: OwnedClientProps["token"] };
   plugins: readonly ClientPlugin[];
-  /** Where this client's life stands (ARCH-10); only `move` changes it. */
+  /** Where this client's life stands; only `move` changes it. */
   phase: Phase;
   /** The provider this client belongs to, to tell whether a newer client runs there. */
   provider: { run: Run | null };
@@ -241,7 +241,7 @@ function OwnedClient(props: OwnedClientProps) {
     // Each client reads its own latest token: one the provider replaced must never ask the
     // next user's token function, which an in-flight request or a stale write would use.
     const latestToken: Run["token"] = { current: token };
-    // Creating a client touches neither the store nor the network (#633), so one a
+    // Creating a client touches neither the store nor the network, so one a
     // discarded render made is only garbage.
     const client = new ChatClient({
       ...options,
@@ -275,7 +275,7 @@ function OwnedClient(props: OwnedClientProps) {
   // A new user, or an option only a new client takes, replaces the client during render,
   // as React's "storing information from previous renders" does: the children keep their
   // place in the tree, so nothing below remounts. The old client ends in its effect's
-  // cleanup, after the new one committed; the new one takes the store over (#652).
+  // cleanup, after the new one committed; the new one takes the store over.
   let current = held;
   if (held.key !== key) {
     // A sign-out lasts until `userId` changes: a new token, store or URL for the user who
@@ -307,7 +307,7 @@ function OwnedClient(props: OwnedClientProps) {
   const waiting = useRef<Waiter | null>(null);
   if (run === null && waiting.current === null) waiting.current = waiter();
   const waitForUser = run === null && waiting.current !== null ? waiting.current.promise : NEVER;
-  // Only settles that promise and clears the ref (RH-5): the suspended hooks are not
+  // Only settles that promise and clears the ref: the suspended hooks are not
   // subscribed to anything a render could notify, so the commit that gives a user wakes them.
   useLayoutEffect(() => {
     if (run === null || waiting.current === null) return;

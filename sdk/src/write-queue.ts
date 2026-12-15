@@ -1,9 +1,9 @@
-// The write queue (ADR-0030): every write a user makes is kept in the store until the
+// The write queue: every write a user makes is kept in the store until the
 // server answers it, so a write made offline, or one whose answer was lost, is sent when
 // the socket is back, across app restarts, and never twice. Part of the sync engine:
 // transport-free, the client hands it a dispatcher.
 //
-// Each queued write is an explicit state machine (ARCH-10):
+// Each queued write is an explicit state machine:
 //
 //   queued --dispatch--> sending --succeeded--> (removed)
 //                           |---deferred----> queued   (may pass later: offline, 5xx, 429)
@@ -96,13 +96,13 @@ export type QueuedWrite = WriteBase &
         text: string | null;
         attachments: AttachmentInput[];
         parentMessageId: string | null;
-        /** The quote the send shows of its parent (ADR-0081); absent in sends saved before quotes. */
+        /** The quote the send shows of its parent; absent in sends saved before quotes. */
         parent?: MessageParent | null;
         /** Absent in sends saved before mentions; then none. */
         mentionedUserIds?: string[];
         mentionAll?: boolean;
         metadata: Record<string, unknown>;
-        /** Set when the send gives the message no link preview (ADR-0068). */
+        /** Set when the send gives the message no link preview. */
         skipLinkPreview?: boolean;
         /**
          * The copies the client's file keeper made of the send's files on the device, to
@@ -112,8 +112,8 @@ export type QueuedWrite = WriteBase &
         /**
          * The seq of the newest message the conversation held when the send was queued or
          * last retried, or of a send stored ahead of it in the queue after that, or null
-         * when it held none yet: a failed send shows after it
-         * (ADR-0058). Absent in sends saved before it.
+         * when it held none yet: a failed send shows after it.
+         * Absent in sends saved before it.
          */
         afterSeq?: number | null;
       }
@@ -216,7 +216,7 @@ export type Merge =
   | { action: "cancel"; removed: QueuedWrite[] };
 
 /**
- * How a new write combines with the writes queued before it (ADR-0030): an edit of a send
+ * How a new write combines with the writes queued before it: an edit of a send
  * not yet dispatched rewrites the send, a delete of one removes it with every write about
  * it, and a reaction added and removed again before either was dispatched cancels out.
  * A write already dispatched once takes no merge, as the server may hold it, also when it
@@ -347,7 +347,7 @@ export type Outcome =
  * Runs the queue: one write at a time, in the order written, while the socket is up. A
  * write that may pass later stays at the head and is tried again after the wait the
  * server asked for, or after a backoff, so replay never floods the server after a
- * reconnect (ADR-0030, #54). A write about a send waits behind it; when the send is
+ * reconnect. A write about a send waits behind it; when the send is
  * refused, the writes about it are refused too.
  */
 export class WriteQueue {
@@ -376,7 +376,7 @@ export class WriteQueue {
   /**
    * Reads the queue the store kept, once; every other call waits on it. A queue created and
    * never used reads nothing, so a client a framework creates and throws away, as React may
-   * do with a state initializer, leaves the store alone (#633). After forget() it reads
+   * do with a state initializer, leaves the store alone. After forget() it reads
    * nothing: the store belongs to the next user.
    */
   load(): Promise<void> {
@@ -523,7 +523,7 @@ export class WriteQueue {
           }
           // Only the user's own content moves what later edits are based on: a reaction's or
           // a delete's reply may carry an edit made elsewhere, which If-Match must still
-          // refuse. A version moved by a reaction is left to the 412 re-read (ADR-0030).
+          // refuse. A version moved by a reaction is left to the 412 re-read.
           if ((sending.kind === "send" || sending.kind === "edit") && isMessage(result))
             await this.#followReply(result);
           await this.#remove(sending, { kind: "succeeded", result });
@@ -630,7 +630,7 @@ export class WriteQueue {
   }
 
   /**
-   * A refused send placed below the sends of its conversation stored before it (ADR-0058):
+   * A refused send placed below the sends of its conversation stored before it:
    * sends made in a row are queued after the same message, and those ahead of it in the
    * queue were stored after that message, so its `afterSeq` alone would show it above them.
    */
@@ -644,7 +644,7 @@ export class WriteQueue {
 
   /**
    * Places the sends of its conversation still queued below a send just stored, and saves
-   * them (ADR-0058): #belowSent only knows the sends stored this run, so a send queued
+   * them: #belowSent only knows the sends stored this run, so a send queued
    * behind one stored before the app was killed would otherwise show above it once refused
    * after the restart.
    */
@@ -695,7 +695,7 @@ export class WriteQueue {
   /**
    * Makes the edits queued after a send or an edit on the version its reply gave, with the
    * text and metadata the app shows from then on, so the queue's own edits do not refuse
-   * each other (ADR-0030): each edit ends on the reply of the send or edit before it.
+   * each other: each edit ends on the reply of the send or edit before it.
    */
   async #followReply(result: Message) {
     // A later edit that names the send by its client_message_id is made on this reply too.
@@ -780,7 +780,7 @@ function kept(state: WriteState, event: WriteEvent): WriteState {
 
 /**
  * Whether the app shows `w` from the queue as already applied, so a refusal drops it: a
- * reaction, a delete, or a change of your own member (ADR-0058).
+ * reaction, a delete, or a change of your own member.
  */
 const shownFromQueue = (w: QueuedWrite): boolean =>
   w.kind === "reaction" || w.kind === "delete" || isMark(w);

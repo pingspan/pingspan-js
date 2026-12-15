@@ -1,6 +1,6 @@
 // What this computer keeps, in the system keychain: macOS Keychain, Windows Credential
-// Manager or the Secret Service on Linux (ADR-0051). Never in a file. One credential at a
-// time: a key saved with `login --with-key`, or a browser sign-in (ADR-0052) with the app
+// Manager or the Secret Service on Linux. Never in a file. One credential at a
+// time: a key saved with `login --with-key`, or a browser sign-in with the app
 // commands use; and, between `login --json` and `login --wait`, the sign-in that waits.
 import { AsyncEntry } from "@napi-rs/keyring";
 import { z } from "zod";
@@ -60,7 +60,7 @@ const WAITING = "waiting-sign-in";
 /** The saved key, or null when none is saved. */
 export async function readSavedKey(vault: Vault): Promise<string | null> {
   const saved = await vault.get(KEY);
-  // Another program may have written the entry: check it like PINGSPAN_API_KEY (TS-10).
+  // Another program may have written the entry: check it like PINGSPAN_API_KEY.
   if (saved !== null && !SecretKey.safeParse(saved).success)
     throw new CliError(`The key saved in ${vault.name} is not a secret key.`, {
       code: "invalid_saved_key",

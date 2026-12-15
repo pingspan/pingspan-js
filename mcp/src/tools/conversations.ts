@@ -1,6 +1,6 @@
 // conversations_create, conversations_create_group, conversations_list, conversations_update,
 // the group member tools and the message request answers: driving adapters over
-// chat.conversations (ADR-0004, ADR-0060, ADR-0063).
+// chat.conversations.
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ChatServer, Conversation } from "@pingspan/sdk/server";

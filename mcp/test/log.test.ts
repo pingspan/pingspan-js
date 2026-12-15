@@ -1,4 +1,4 @@
-// Unit tests for the hosted server's log (ADR-0078): the line format the hosts' log
+// Unit tests for the hosted server's log: the line format the hosts' log
 // collector reads a severity from (deploy/host/logs.yaml), what an error may put in a line,
 // and how an uncaught exception ends the process.
 import assert from "node:assert/strict";

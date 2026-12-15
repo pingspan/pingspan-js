@@ -1,5 +1,5 @@
-// The hosted server's startup configuration from the environment (SEC-1, ADR-0042),
-// validated with zod. Every message is fixed text: none repeats a secret (SEC-2).
+// The hosted server's startup configuration from the environment,
+// validated with zod. Every message is fixed text: none repeats a secret.
 import { z } from "zod";
 import { ApiUrl, ConfigError, DocsUrl, sendsKeySafely } from "../config.js";
 

@@ -35,7 +35,7 @@ export const tombstoneOf = (m: Message, at: string): Message => ({
   deletedAt: at,
 });
 
-/** A link in text, as the server finds one to preview (ADR-0068, Core's `LinkPreview`). */
+/** A link in text, as the server finds one to preview (Core's `LinkPreview`). */
 const LINK = /https:\/\/[^\s<>"`{}|\\^　-〿！-／：-＠]+/iu;
 const TRAILING = new Set([".", ",", ";", ":", "!", "?", "'", '"']);
 

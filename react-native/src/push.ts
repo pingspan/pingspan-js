@@ -1,10 +1,10 @@
-// The push device and the read push (ADR-0030, ADR-0018). The app hands over a token
+// The push device and the read push. The app hands over a token
 // source and, to clear shown notifications, a notifications adapter; the SDK registers the
 // device, keeps the registration current, removes it at sign-out and applies the read
 // push. No push library is imported here: the adapters in firebase.ts, notifee.ts and
 // expo-notifications.ts wrap them, and any app can write its own.
 //
-// The device's registration, one closed set with every move in TRANSITIONS (ARCH-10):
+// The device's registration, one closed set with every move in TRANSITIONS:
 //
 //   unregistered --register--> registering --registered--> registered
 //   registering --failed--> unregistered   (tried again on the next connection)
@@ -41,7 +41,7 @@ export interface NotificationsAdapter {
   setBadge(count: number): Promise<void>;
 }
 
-/** The user's unread totals a read push carries (ADR-0071). */
+/** The user's unread totals a read push carries. */
 export interface PushUnread {
   messages: number;
   conversations: number;
@@ -49,7 +49,7 @@ export interface PushUnread {
 }
 
 /**
- * PingSpan's block of a push, as Core sends it (ADR-0018). A read push's `badge` is the
+ * PingSpan's block of a push, as Core sends it. A read push's `badge` is the
  * total the environment puts on the icon; `unread` holds every total, or null from a
  * server that does not send them.
  */
@@ -86,7 +86,7 @@ export function parsePush(data: Record<string, unknown> | undefined): PingspanPu
     if (typeof readSeq !== "number" || typeof badge !== "number") return null;
     return { type: "read", conversationId, readSeq, badge, unread: pushUnread(block.unread) };
   }
-  // A message's block has no type (API-2: a type this SDK does not know is not a message).
+  // A message's block has no type (a type this SDK does not know is not a message).
   if (block.type !== undefined) return null;
   const { message_id: messageId, seq } = block;
   if (typeof messageId !== "string" || typeof seq !== "number") return null;
@@ -109,7 +109,7 @@ function pushUnread(u: unknown): PushUnread | null {
  * Applies a read push: removes the shown notifications of the conversation whose `seq`
  * the read covers, and sets the badge unless a newer message of that conversation is
  * still shown, since a read push can arrive after a later message's push, whose badge
- * is newer (ADR-0018). Call it from the push library's foreground and background message
+ * is newer. Call it from the push library's foreground and background message
  * handlers; it needs no client, so it runs in a background task before the app starts.
  * Resolves with whether the push was a PingSpan read push.
  */
@@ -175,7 +175,7 @@ export type PushClient = Pick<ChatClient, "registerDevice" | "removeDevice" | "o
 
 export interface PushDeviceOptions {
   source: PushTokenSource;
-  /** The push provider's name, as configured for the environment (ADR-0018). */
+  /** The push provider's name, as configured for the environment. */
   provider: string;
   /**
    * The install's id. Defaults to the client's (`client.deviceId()`): its `deviceId` option,
@@ -185,7 +185,7 @@ export interface PushDeviceOptions {
   /**
    * Registers the device for background sync: its message pushes then wake the app on iOS
    * too, so the push library's background handler runs and `syncFromPush` can catch the
-   * conversation up (#1113). The app needs Background Modes > Remote notifications. Off
+   * conversation up. The app needs Background Modes > Remote notifications. Off
    * unless given; Android runs the handler for every message push anyway.
    */
   backgroundSync?: boolean;
@@ -219,7 +219,7 @@ export function managePushDevice(client: PushClient, opts: PushDeviceOptions): P
 /**
  * `managePushDevice`, whose `signOut` rejects when the removal fails if `rejectRemoval` is
  * set, rather than passing that error to `onError`: the provider's plugin then keeps the
- * device for a sign-out tried again (ADR-0080).
+ * device for a sign-out tried again.
  */
 export function pushDevice(
   client: PushClient,

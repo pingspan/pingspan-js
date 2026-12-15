@@ -42,7 +42,7 @@ export type OpenUrl = (url: string) => Promise<boolean>;
 
 /**
  * Signs this computer in. With no flag, through the browser: RFC 8628's device code, which
- * the person compares on the dashboard and allows (ADR-0052). With `--with-key`, a key read
+ * the person compares on the dashboard and allows. With `--with-key`, a key read
  * from stdin, never a flag value, which would stay in shell history (gh auth login
  * --with-token). In JSON mode the sign-in starts and the command ends at once, so agents
  * and scripts never wait on a prompt; `--wait` then finishes it.
@@ -367,7 +367,7 @@ export async function switchApp(s: Session, ref: string | undefined): Promise<vo
 }
 
 /**
- * Ends a saved sign-in on the API that issued it, never on another (CLI-5): the keychain
+ * Ends a saved sign-in on the API that issued it, never on another: the keychain
  * may hold one made with another PINGSPAN_API_URL. Unless `throws`, a failure is ignored.
  */
 async function signOutOf(signIn: SignIn, o: { throws?: boolean } = {}): Promise<void> {
