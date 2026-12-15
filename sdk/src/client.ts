@@ -66,6 +66,7 @@ import {
   fromPushSettingsUpdate,
   isLocal,
   isNewerQuote,
+  keyed,
   type Member,
   type MemberPage,
   type Message,
@@ -100,6 +101,7 @@ import {
   toWireAttachments,
   toWireEdit,
   toWireRegistration,
+  type WriteOptions,
 } from "./types.js";
 import { type ManagedFile, type UploadInput, uploadFile, uriName } from "./upload.js";
 import { uuidv4, uuidv7, uuidv7Time } from "./uuid.js";
@@ -3382,6 +3384,36 @@ export class ConversationHandle {
   }
 
   /**
+   * Ends the user's window on a file with a view policy before its time, such as
+   * when the video they opened finished, and resolves with the message after it. From
+   * then on `openAttachment` gives that window's links no more: it opens the next window
+   * while `opensLeft` allows, and fails with `view_closed` after. The links already given
+   * keep working until their `expiresAt`, since a signed link cannot be called back; stop
+   * showing the file yourself. A call with no window giving links changes nothing. Each
+   * call sends an Idempotency-Key, a new one unless you pass `idempotencyKey`, so a retry
+   * after a lost answer gets that answer back and never closes a window opened since:
+   * retry an `outcome_unknown` with the key the error names. The change reaches the
+   * members as `message.updated`.
+   */
+  async closeAttachment(
+    messageId: string,
+    attachmentId: string,
+    opts?: WriteOptions,
+  ): Promise<Message> {
+    const m = toMessage(
+      await this.client.rest<WireMessage>(
+        "POST",
+        `/conversations/${this.id}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/views/close`,
+        undefined,
+        keyed(opts),
+      ),
+    );
+    // The close takes the message to a new version: the next edit is made on it.
+    this.noteReply(m);
+    return m;
+  }
+
+  /**
    * Reports another member of this conversation, optionally for one message they sent.
    * The report keeps the messages as you see them now and reaches your server through
    * its webhook endpoints as `report.created`. It blocks no one: call
@@ -4066,6 +4098,7 @@ function tokenSubject(token: unknown): string | null {
 }
 
 export { activityMicros } from "./activity.js";
+export { type AttachmentViewer, attachmentViewer } from "./attachment-viewer.js";
 export type {
   ConversationSnapshot,
   ConversationState,

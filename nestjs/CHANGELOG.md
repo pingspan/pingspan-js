@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.3 (2026-12-15)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @pingspan/sdk bumped to 0.9.0
+  * peerDependencies
+    * @pingspan/sdk bumped to 0.9.0
+
 ## 0.4.2 (2026-12-15)
 
 

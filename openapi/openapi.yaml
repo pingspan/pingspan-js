@@ -1878,7 +1878,8 @@ paths:
         whose `view` withholds them in every read. A member's first call opens
         a window of the policy's `open_seconds`; calls while its links are valid are free,
         so a retry or a slow network costs nothing, and return links that end at the same
-        time. A call after that opens the next window while the member has opens left, and
+        time, until the member ends the window with closeAttachment, such as when a video
+        finished. A call after that opens the next window while the member has opens left, and
         fails with 409 view_closed once they have none or the attachment closed. Each open
         takes the conversation's next `version`, so the message's `view.opened_by` reaches
         the members as `message.updated`, and your webhook endpoints get
@@ -1896,6 +1897,48 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OpenedAttachment" }
+        default: { $ref: "#/components/responses/Error" }
+  /conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/views/close:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - $ref: "#/components/parameters/MessageId"
+      - $ref: "#/components/parameters/AttachmentId"
+    post:
+      operationId: closeAttachment
+      security: [{ bearer: [user] }]
+      summary: End the caller's window on an attachment that has a view policy
+      description: |
+        Ends the window of the caller's last openAttachment before its time, such as when
+        the video they opened finished playing. From then on no call gives that open's
+        links again: the next openAttachment opens the next window while the member has
+        opens left, and fails with 409 view_closed once they have none. When every member
+        who may open the attachment has used their opens and none of their links is given
+        any more, the attachment closes at once (attachment.closed with reason
+        opens_used) instead of at the end of the last window.
+
+        The change takes the conversation's next `version`: the caller's entry in
+        `view.opened_by` gets `closed_at`, and its `window_ends_at` moves to the close (a
+        close in the links' last 90 seconds, after the window ended, leaves it), so the
+        message reaches the members as `message.updated`. A call with no window giving
+        links (never opened, already closed, its links already ended, or a file with no
+        view policy) changes nothing and answers the message as it is. Send an
+        Idempotency-Key: a retry without one, after the member opened their next window,
+        would close that window too.
+
+        Only a member's user token closes their own window. Links already given keep
+        working until their `expires_at`: a signed link cannot be called back, so the
+        close stops a later fetch through PingSpan, not a copy of the link the app kept.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: The message after the change
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/IdempotentReplayed" }
+            ETag: { $ref: "#/components/headers/MessageETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
         default: { $ref: "#/components/responses/Error" }
   /conversations/{conversation_id}/messages/{message_id}/link_preview:
     parameters:
@@ -7642,7 +7685,14 @@ components:
               user_id: { type: string }
               opens: { type: integer, minimum: 1, description: How many windows this member opened. }
               opened_at: { type: string, format: date-time, description: The start of their latest window. }
-              window_ends_at: { type: string, format: date-time, description: The end of their latest window. }
+              window_ends_at:
+                type: string
+                format: date-time
+                description: The end of their latest window; the time they closed it if they closed it before it ended.
+              closed_at:
+                type: [string, "null"]
+                format: date-time
+                description: When the member closed their latest open with closeAttachment, stopping its links before they expired; it can be after `window_ends_at` when they closed it in the links' last 90 seconds. Null or absent otherwise (a copy stored before closing existed, such as a report's or a webhook event's, has none). A closed open gives no links again.
     OpenedAttachment:
       type: object
       required: [url, thumbnail_url, expires_at, window_ends_at, opens_left]

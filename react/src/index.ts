@@ -27,10 +27,12 @@ export {
   useUnreadCount,
   useUnreadCounts,
 } from "./read.js";
+export { useAttachmentViewer } from "./view.js";
 export {
   type TypingSignal,
   useAcceptRequest,
   useAddReaction,
+  useCloseAttachment,
   useDeclineRequest,
   useDeleteMessage,
   useDiscardWrite,

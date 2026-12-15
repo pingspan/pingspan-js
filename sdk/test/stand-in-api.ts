@@ -23,6 +23,8 @@ export interface SeenRequest {
   method: string;
   url: string;
   body: string;
+  /** The request's Idempotency-Key, only when it sent one. */
+  idempotencyKey?: string;
 }
 
 /**
@@ -43,7 +45,13 @@ export function useRecordingApi(answer: (request: SeenRequest) => [number, unkno
       body += c.toString();
     });
     req.on("end", () => {
-      const request = { method: req.method ?? "", url: req.url ?? "", body };
+      const key = req.headers["idempotency-key"];
+      const request: SeenRequest = {
+        method: req.method ?? "",
+        url: req.url ?? "",
+        body,
+        ...(typeof key === "string" ? { idempotencyKey: key } : {}),
+      };
       seen.push(request);
       const [status, json] = answer(request);
       res.writeHead(status, { "content-type": "application/json" });

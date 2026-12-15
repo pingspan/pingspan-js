@@ -1,7 +1,7 @@
 // @pingspan/sdk/server: for your backend. Uses the secret API key.
 import { ChatError } from "./errors.js";
 import type { components } from "./gen/openapi.js";
-import { type HttpOptions, type RequestPolicy, request } from "./http.js";
+import { type HttpOptions, request } from "./http.js";
 import { lookupUrl } from "./link-previews.js";
 import { type PresenceSettings, toPresenceSettings } from "./presence.js";
 import { query } from "./query.js";
@@ -47,6 +47,7 @@ import {
   type Environment,
   type FailMode,
   fromPushSettingsUpdate,
+  keyed,
   type LinkPreview,
   type MediaFileInput,
   type MediaFileRegistration,
@@ -122,29 +123,10 @@ import {
   type UploadInput,
   uploadFile,
 } from "./upload.js";
-import { uuidv4, uuidv7 } from "./uuid.js";
+import { uuidv7 } from "./uuid.js";
 import type { DeleteKind } from "./webhooks.js";
 
 type S = components["schemas"];
-
-/** The spec's IdempotencyKey: 1 to 255 visible ASCII characters. */
-const IDEMPOTENCY_KEY = /^[!-~]{1,255}$/;
-
-/**
- * The policy of a write that changes state: the caller's idempotency key, or a new one. A
- * key fetch cannot send, such as one with a line break or a non-Latin-1 character, would
- * otherwise fail as a network error that may have been applied, after every retry.
- */
-const keyed = (opts?: WriteOptions): RequestPolicy => {
-  const key = opts?.idempotencyKey ?? uuidv4();
-  if (!IDEMPOTENCY_KEY.test(key))
-    throw new ChatError(
-      "idempotencyKey must be 1 to 255 visible ASCII characters, such as a UUID.",
-      "invalid_request",
-      400,
-    );
-  return { headers: { "Idempotency-Key": key }, keyGenerated: opts?.idempotencyKey === undefined };
-};
 
 /** How a send from your server is delivered. */
 export interface DeliveryOptions {

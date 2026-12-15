@@ -1,8 +1,10 @@
 // View-policy files: a send carries the policy, a read carries the view with
-// no links, and the server reads one file's links through openAttachment.
+// no links, the server reads one file's links through openAttachment, a member closes a
+// window early, and attachmentViewer says what a member may still open.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // Through the build: the source imports its siblings by their .js names.
+import { type Attachment, attachmentViewer, ChatClient } from "../dist/esm/client.js";
 import { ChatServer } from "../dist/esm/server.js";
 import { linksExpireAt, toMessage, type WireMessage } from "../dist/esm/types.js";
 import { useRecordingApi } from "./stand-in-api.ts";
@@ -34,6 +36,7 @@ const withheld = {
         opens: 1,
         opened_at: "2026-12-13T10:00:00Z",
         window_ends_at: "2026-12-13T10:00:10Z",
+        closed_at: null,
       },
     ],
   },
@@ -80,10 +83,17 @@ test("a withheld file reads its view and no links, and renews nothing", () => {
         opens: 1,
         openedAt: "2026-12-13T10:00:00Z",
         windowEndsAt: "2026-12-13T10:00:10Z",
+        closedAt: null,
       },
     ],
   });
   assert.equal(linksExpireAt(m), null);
+  // A copy stored before closing existed, such as a report's, has no closed_at.
+  const { closed_at: _closed, ...older } = withheld.view.opened_by[0];
+  const [copy] = toMessage(
+    wire([{ ...withheld, view: { ...withheld.view, opened_by: [older] } }]),
+  ).attachments;
+  assert.equal(copy?.view?.openedBy[0]?.closedAt, null);
   const { view: _, ...plain } = withheld;
   assert.equal("view" in (toMessage(wire([plain])).attachments[0] ?? {}), false);
 });
@@ -161,4 +171,99 @@ test("the server sends a policy and opens a file", async () => {
       { open_seconds: 5, max_opens: 2, expires_after_seconds: 60 },
     ],
   );
+});
+
+/** An unsigned JWT naming `sub`: the client reads it only to know its user. */
+const tokenFor = (sub: string) =>
+  `${btoa(JSON.stringify({ alg: "none" }))}.${btoa(JSON.stringify({ sub, tid: "env_1" })).replace(/=+$/, "")}.sig`;
+
+test("a member closes their window with its own key and gets the message after it", async () => {
+  const client = new ChatClient({ token: tokenFor("bob"), apiUrl: api.baseUrl });
+  seen.length = 0;
+  const m = await client.conversation("c_1").closeAttachment("m_1", "att_1");
+  assert.equal(m.id, "m_1");
+  assert.deepEqual(
+    seen.map((s) => `${s.method} ${s.url}`),
+    ["POST /v1/conversations/c_1/messages/m_1/attachments/att_1/views/close"],
+  );
+  // Keyed, so a retry after a lost answer cannot close a window opened since.
+  assert.match(seen[0]?.idempotencyKey ?? "", /^[0-9a-f-]{36}$/);
+  await client.disconnect();
+});
+
+const at = (iso: string) => Date.parse(iso);
+/** The test file with bob's entry replaced (or removed with null) and the view's fields. */
+const file = (
+  entry: Partial<(typeof withheld.view.opened_by)[number]> | null,
+  view: Partial<typeof withheld.view> = {},
+): Attachment => {
+  const opener = { ...withheld.view.opened_by[0], ...entry };
+  const [a] = toMessage(
+    wire([
+      { ...withheld, view: { ...withheld.view, ...view, opened_by: entry ? [opener] : [] } },
+    ]),
+  ).attachments;
+  assert.ok(a);
+  return a;
+};
+
+test("a member who never opened may open while opens are left, until it expires", () => {
+  const a = file(null, { max_opens: 2 });
+  assert.deepEqual(attachmentViewer(a, "bob", at("2026-12-13T10:00:00Z")), {
+    canOpen: true,
+    opensLeft: 2,
+    windowEndsAt: null,
+    changesAt: "2026-12-27T10:00:00.000Z",
+  });
+  assert.equal(attachmentViewer(a, "bob", at("2026-12-27T10:00:00Z"))?.canOpen, false);
+  const { view: _, ...plain } = withheld;
+  const [none] = toMessage(wire([plain])).attachments;
+  assert.ok(none);
+  assert.equal(attachmentViewer(none, "bob"), null);
+});
+
+test("an open window shows until it ends; no new one opens while its links last", () => {
+  const a = file({});
+  assert.deepEqual(attachmentViewer(a, "bob", at("2026-12-13T10:00:05Z")), {
+    canOpen: true,
+    opensLeft: 0,
+    windowEndsAt: "2026-12-13T10:00:10Z",
+    changesAt: "2026-12-13T10:00:10.000Z",
+  });
+  // The window ended: an open would only give its links again, for 90 s from the open.
+  assert.deepEqual(attachmentViewer(a, "bob", at("2026-12-13T10:00:30Z")), {
+    canOpen: false,
+    opensLeft: 0,
+    windowEndsAt: null,
+    changesAt: "2026-12-13T10:01:30.000Z",
+  });
+  assert.deepEqual(attachmentViewer(a, "bob", at("2026-12-13T10:01:30Z")), {
+    canOpen: false,
+    opensLeft: 0,
+    windowEndsAt: null,
+    changesAt: null,
+  });
+  // With an open left, the next window opens once those links end.
+  const two = file({}, { max_opens: 2 });
+  assert.equal(attachmentViewer(two, "bob", at("2026-12-13T10:00:30Z"))?.canOpen, false);
+  assert.equal(attachmentViewer(two, "bob", at("2026-12-13T10:01:30Z"))?.canOpen, true);
+});
+
+test("a window the member closed gives nothing again; a next one needs an open left", () => {
+  const closed = { window_ends_at: "2026-12-13T10:00:04Z", closed_at: "2026-12-13T10:00:04Z" };
+  assert.deepEqual(attachmentViewer(file(closed), "bob", at("2026-12-13T10:00:05Z")), {
+    canOpen: false,
+    opensLeft: 0,
+    windowEndsAt: null,
+    changesAt: null,
+  });
+  const again = attachmentViewer(file(closed, { max_opens: 2 }), "bob", at("2026-12-13T10:00:05Z"));
+  assert.equal(again?.canOpen, true);
+  assert.equal(again?.opensLeft, 1);
+});
+
+test("a closed view opens for nobody", () => {
+  const a = file({}, { state: "closed", closed_at: "2026-12-13T10:00:06Z" });
+  assert.equal(attachmentViewer(a, "bob", at("2026-12-13T10:00:07Z"))?.canOpen, false);
+  assert.equal(attachmentViewer(a, "ana", at("2026-12-13T10:00:07Z"))?.canOpen, false);
 });

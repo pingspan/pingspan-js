@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.0 (2026-12-15)
+
+
+### Features
+
+* **sdk:** close a view-once window and show what the user may open
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @pingspan/sdk bumped to 0.9.0
+  * peerDependencies
+    * @pingspan/sdk bumped to 0.9.0
+
 ## 0.8.2 (2026-12-15)
 
 

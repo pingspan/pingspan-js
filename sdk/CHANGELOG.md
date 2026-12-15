@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0 (2026-12-15)
+
+
+### Features
+
+* **api:** add closeAttachment to end a view-once window early
+* **core:** let a member close their view-once window early
+* **sdk:** close a view-once window and show what the user may open
+
 ## 0.8.2 (2026-12-15)
 
 

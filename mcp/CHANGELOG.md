@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.0 (2026-12-15)
+
+
+### Features
+
+* **api:** add closeAttachment to end a view-once window early
+* **core:** let a member close their view-once window early
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @pingspan/sdk bumped to 0.9.0
+
 ## 0.8.1 (2026-12-15)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@pingspan/sdk",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "description": "TypeScript SDK for PingSpan chat: the browser and app client, and the server client with webhook verification.",
   "keywords": [
     "pingspan",

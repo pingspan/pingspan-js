@@ -29,6 +29,7 @@ type WriteHandle = Pick<
   | "unreact"
   | "removeLinkPreview"
   | "openAttachment"
+  | "closeAttachment"
   | "markRead"
   | "markUnread"
   | "retry"
@@ -47,6 +48,7 @@ const NO_USER_HANDLE: WriteHandle = {
   unreact: noUser,
   removeLinkPreview: noUser,
   openAttachment: noUser,
+  closeAttachment: noUser,
   markRead: noUser,
   markUnread: noUser,
   retry: noUser,
@@ -146,6 +148,25 @@ export function useOpenAttachment(
   const handle = useHandle(conversationId);
   return useCallback(
     (messageId: string, attachmentId: string) => handle().openAttachment(messageId, attachmentId),
+    [handle],
+  );
+}
+
+type CloseAttachment = ConversationHandle["closeAttachment"];
+
+/**
+ * Ends the user's window on a file with a view policy before its time, such as
+ * when the video they opened finished: `close(messageId, attachmentId)` resolves with the
+ * message after it. From then on an open gives that window's links no more; it opens the
+ * next window while opens are left, and rejects with `view_closed` after. Links already
+ * given keep working until they expire, so stop showing the file too. Not queued: it
+ * needs a connection, and rejects without one. Pass `{ idempotencyKey }` to retry a close
+ * whose answer was lost (`outcome_unknown` names the key) without closing a newer window.
+ */
+export function useCloseAttachment(conversationId: string): CloseAttachment {
+  const handle = useHandle(conversationId);
+  return useCallback<CloseAttachment>(
+    (messageId, attachmentId, opts) => handle().closeAttachment(messageId, attachmentId, opts),
     [handle],
   );
 }

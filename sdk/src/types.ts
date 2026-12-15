@@ -1,6 +1,8 @@
 // Public SDK types (camelCase) and mappers from the generated wire types (snake_case).
 import { ChatError } from "./errors.js";
 import type { components } from "./gen/openapi.js";
+import type { RequestPolicy } from "./http.js";
+import { uuidv4 } from "./uuid.js";
 
 type S = components["schemas"];
 export type WireMessage = S["Message"];
@@ -228,8 +230,9 @@ export interface Attachment {
    * The file's view policy and who opened it, the same for every member;
    * absent when it has none. While it is present a member's `url` and `thumbnailUrl` are
    * empty strings and `expiresAt` is null: open the file with
-   * `conversation.openAttachment()` to get its links for one window. The sender's own
-   * reads keep their links when the environment's `viewPolicySenderAccess` is `full`.
+   * `conversation.openAttachment()` to get its links for one window, and
+   * `attachmentViewer()` to know whether the signed-in user may. The sender's own reads
+   * keep their links when the environment's `viewPolicySenderAccess` is `full`.
    */
   view?: AttachmentView;
   /**
@@ -264,8 +267,10 @@ export interface AttachmentOpener {
   opens: number;
   /** The start of their latest window. */
   openedAt: string;
-  /** The end of their latest window. */
+  /** The end of their latest window; the time they closed it if they closed it early. */
   windowEndsAt: string;
+  /** When they closed their latest window with `closeAttachment()`; null otherwise. */
+  closedAt: string | null;
 }
 
 /** A file's view policy as members read it, with who opened it. */
@@ -467,6 +472,7 @@ const toAttachmentView = (v: S["AttachmentView"]): AttachmentView => ({
     opens: e.opens,
     openedAt: e.opened_at,
     windowEndsAt: e.window_ends_at,
+    closedAt: e.closed_at ?? null,
   })),
 });
 
@@ -1039,6 +1045,27 @@ export const toWireEdit = (e: MessageEdit): S["UpdateMessageRequest"] => {
 export interface WriteOptions {
   idempotencyKey?: string;
 }
+
+/** The spec's IdempotencyKey: 1 to 255 visible ASCII characters. */
+const IDEMPOTENCY_KEY = /^[!-~]{1,255}$/;
+
+/**
+ * The policy of a write that changes state: the caller's idempotency key, or a new one. A
+ * key fetch cannot send, such as one with a line break or a non-Latin-1 character, would
+ * otherwise fail as a network error that may have been applied, after every retry.
+ *
+ * @internal
+ */
+export const keyed = (opts?: WriteOptions): RequestPolicy => {
+  const key = opts?.idempotencyKey ?? uuidv4();
+  if (!IDEMPOTENCY_KEY.test(key))
+    throw new ChatError(
+      "idempotencyKey must be 1 to 255 visible ASCII characters, such as a UUID.",
+      "invalid_request",
+      400,
+    );
+  return { headers: { "Idempotency-Key": key }, keyGenerated: opts?.idempotencyKey === undefined };
+};
 
 /** An edit changes the text, the metadata or both. */
 export type MessageEdit =

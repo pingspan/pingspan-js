@@ -1154,7 +1154,8 @@ export interface paths {
          *     whose `view` withholds them in every read. A member's first call opens
          *     a window of the policy's `open_seconds`; calls while its links are valid are free,
          *     so a retry or a slow network costs nothing, and return links that end at the same
-         *     time. A call after that opens the next window while the member has opens left, and
+         *     time, until the member ends the window with closeAttachment, such as when a video
+         *     finished. A call after that opens the next window while the member has opens left, and
          *     fails with 409 view_closed once they have none or the attachment closed. Each open
          *     takes the conversation's next `version`, so the message's `view.opened_by` reaches
          *     the members as `message.updated`, and your webhook endpoints get
@@ -1168,6 +1169,49 @@ export interface paths {
          *     or a screen recording.
          */
         post: operations["openAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}/views/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: components["parameters"]["ConversationId"];
+                message_id: components["parameters"]["MessageId"];
+                attachment_id: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End the caller's window on an attachment that has a view policy
+         * @description Ends the window of the caller's last openAttachment before its time, such as when
+         *     the video they opened finished playing. From then on no call gives that open's
+         *     links again: the next openAttachment opens the next window while the member has
+         *     opens left, and fails with 409 view_closed once they have none. When every member
+         *     who may open the attachment has used their opens and none of their links is given
+         *     any more, the attachment closes at once (attachment.closed with reason
+         *     opens_used) instead of at the end of the last window.
+         *
+         *     The change takes the conversation's next `version`: the caller's entry in
+         *     `view.opened_by` gets `closed_at`, and its `window_ends_at` moves to the close (a
+         *     close in the links' last 90 seconds, after the window ended, leaves it), so the
+         *     message reaches the members as `message.updated`. A call with no window giving
+         *     links (never opened, already closed, its links already ended, or a file with no
+         *     view policy) changes nothing and answers the message as it is. Send an
+         *     Idempotency-Key: a retry without one, after the member opened their next window,
+         *     would close that window too.
+         *
+         *     Only a member's user token closes their own window. Links already given keep
+         *     working until their `expires_at`: a signed link cannot be called back, so the
+         *     close stops a later fetch through PingSpan, not a copy of the link the app kept.
+         */
+        post: operations["closeAttachment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6373,9 +6417,14 @@ export interface components {
                 opened_at: string;
                 /**
                  * Format: date-time
-                 * @description The end of their latest window.
+                 * @description The end of their latest window; the time they closed it if they closed it before it ended.
                  */
                 window_ends_at: string;
+                /**
+                 * Format: date-time
+                 * @description When the member closed their latest open with closeAttachment, stopping its links before they expired; it can be after `window_ends_at` when they closed it in the links' last 90 seconds. Null or absent otherwise (a copy stored before closing existed, such as a report's or a webhook event's, has none). A closed open gives no links again.
+                 */
+                closed_at?: string | null;
             }[];
         };
         /**
@@ -11435,6 +11484,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpenedAttachment"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    closeAttachment: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Makes the request safe to retry. Send a new unique value, such as a UUID v4, for
+                 *     each operation, and the same value on every retry of it. The first request that
+                 *     succeeds is stored with the key for 24 hours, in the same transaction as its
+                 *     effect; a retry gets that answer again, marked `Idempotent-Replayed: true`, and
+                 *     changes nothing. An error is not stored, so a retry after one runs again. An error
+                 *     after the write committed, such as setUserFlags failing to close a deactivated
+                 *     user's sockets, keeps the key for that request: retry it with the same body, and
+                 *     it runs again, as it also does while that work is still running. The key is
+                 *     scoped to the environment and the caller: the user for a user token, the
+                 *     environment's server for any secret key, so a retry after a key rotation still
+                 *     matches. A dashboard operation, which a signed-in session calls, scopes its key to
+                 *     the signed-in person instead. The same key with another method, path or body fails with 422
+                 *     `idempotency_key_reused`; a key whose first request has not committed yet fails
+                 *     with 409 `idempotency_key_in_use`. After 24 hours a key runs as a
+                 *     new request. A POST that changes nothing, such as createToken,
+                 *     testBeforeSendHook, previewPushTemplate, testWebhookEndpoint or
+                 *     createWebhookListener, takes no key: retry it as it is. Neither do signing in or
+                 *     out, minting an environment token or a billing link, opening a checkout, or the
+                 *     writes an emailed link or a command line sign-in makes, which each answer a
+                 *     retry by their own rules.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                conversation_id: components["parameters"]["ConversationId"];
+                message_id: components["parameters"]["MessageId"];
+                attachment_id: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The message after the change */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["IdempotentReplayed"];
+                    ETag: components["headers"]["MessageETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Message"];
                 };
             };
             default: components["responses"]["Error"];

@@ -1,6 +1,12 @@
 // The hooks against a real ChatClient whose REST calls a stand-in answers: what each hook
 // shows, what Suspense waits for, and which components render again for which change.
-import { ChatClient, type ChatStore, MemoryStore, type Message } from "@pingspan/sdk";
+import {
+  type Attachment,
+  ChatClient,
+  type ChatStore,
+  MemoryStore,
+  type Message,
+} from "@pingspan/sdk";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import {
   Component,
@@ -16,6 +22,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   PingSpanProvider,
   useAddReaction,
+  useAttachmentViewer,
   useChatClient,
   useConnection,
   useConversation,
@@ -1825,4 +1832,67 @@ test("useLinkPreview looks up the composer's first link once the user paused, an
     </PingSpanProvider>,
   );
   expect(screen.getByText("no link: none")).toBeTruthy();
+});
+
+/** A view-once photo the user opened `openedAgo` ms ago, in a window ending in `endsIn` ms. */
+const openedPhoto = (openedAgo: number, endsIn: number, maxOpens = 1): Attachment => {
+  const now = Date.now();
+  return {
+    id: "att_1",
+    storage: "managed",
+    fileId: "file_1",
+    name: "photo.jpg",
+    key: null,
+    contentType: "image/jpeg",
+    sizeBytes: 10,
+    url: "",
+    thumbnailUrl: "",
+    expiresAt: null,
+    width: 10,
+    height: 10,
+    durationMs: null,
+    labels: [],
+    view: {
+      openSeconds: 10,
+      maxOpens,
+      expiresAt: null,
+      state: "open",
+      closedAt: null,
+      openedBy: [
+        {
+          userId: "me",
+          opens: 1,
+          openedAt: new Date(now - openedAgo).toISOString(),
+          windowEndsAt: new Date(now + endsIn).toISOString(),
+          closedAt: null,
+        },
+      ],
+    },
+  };
+};
+
+function Viewer({ file }: { file: Attachment }) {
+  const viewer = useAttachmentViewer(file);
+  if (viewer === null) return <p>no policy</p>;
+  return (
+    <p>
+      {viewer.windowEndsAt ? "showing" : "hidden"} {viewer.canOpen ? "openable" : "used"}
+    </p>
+  );
+}
+
+test("useAttachmentViewer redraws when the user's window and then its links end", async () => {
+  const me = new ChatClient({ token: "user-token", apiUrl: "http://api.test/v1", userId: "me" });
+  // Opened 88.5 s ago with two opens: the window ends in 300 ms, its links 90 s after the
+  // open (in 1.5 s), so a busy runner still draws the first state before the window ends,
+  // and a timer it fires late still draws the state between.
+  render(
+    <PingSpanProvider client={me}>
+      <Viewer file={openedPhoto(88_500, 300, 2)} />
+    </PingSpanProvider>,
+  );
+  expect(screen.getByText("showing openable")).toBeTruthy();
+  // While the ended window's links last, an open would start nothing.
+  expect(await screen.findByText("hidden used")).toBeTruthy();
+  expect(await screen.findByText("hidden openable", {}, { timeout: 3000 })).toBeTruthy();
 });
