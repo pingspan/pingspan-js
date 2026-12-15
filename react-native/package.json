@@ -1,0 +1,103 @@
+{
+  "name": "@pingspan/react-native",
+  "version": "0.7.1",
+  "description": "React Native parts of the PingSpan SDK: a device store on SQLite through op-sqlite, the app lifecycle, and the push device.",
+  "keywords": [
+    "pingspan",
+    "react-native",
+    "expo",
+    "chat",
+    "messaging",
+    "push-notifications",
+    "offline"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://pingspan.dev/docs/sdks/react-native/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingspan/pingspan-js.git",
+    "directory": "react-native"
+  },
+  "bugs": {
+    "url": "https://github.com/pingspan/pingspan-js/issues"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./firebase": {
+      "types": "./dist/firebase.d.ts",
+      "default": "./dist/firebase.js"
+    },
+    "./notifee": {
+      "types": "./dist/notifee.d.ts",
+      "default": "./dist/notifee.js"
+    },
+    "./expo-notifications": {
+      "types": "./dist/expo-notifications.d.ts",
+      "default": "./dist/expo-notifications.js"
+    },
+    "./keychain": {
+      "types": "./dist/keychain.d.ts",
+      "default": "./dist/keychain.js"
+    },
+    "./expo-secure-store": {
+      "types": "./dist/expo-secure-store.d.ts",
+      "default": "./dist/expo-secure-store.js"
+    },
+    "./expo-file-system": {
+      "types": "./dist/expo-file-system.d.ts",
+      "default": "./dist/expo-file-system.js"
+    },
+    "./expo-background-task": {
+      "types": "./dist/expo-background-task.d.ts",
+      "default": "./dist/expo-background-task.js"
+    }
+  },
+  "files": [
+    "dist",
+    "firebase",
+    "notifee",
+    "expo-notifications",
+    "keychain",
+    "expo-secure-store",
+    "expo-file-system",
+    "expo-background-task"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json",
+    "test": "node --test --test-timeout=10000 test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@pingspan/sdk": "workspace:^",
+    "@op-engineering/op-sqlite": "^19.0.7",
+    "@react-native-community/netinfo": "^12.0.1",
+    "@react-native-firebase/messaging": "^27.2.0",
+    "react-native": ">=0.81.0"
+  },
+  "devDependencies": {
+    "@pingspan/sdk": "workspace:^",
+    "@op-engineering/op-sqlite": "19.0.7",
+    "@react-native-community/netinfo": "12.0.1",
+    "@react-native-firebase/app": "27.2.0",
+    "@react-native-firebase/messaging": "27.2.0",
+    "@types/node": "^26.6.6",
+    "better-sqlite3": "13.2.0",
+    "react-native": "0.88.1",
+    "typescript": "^7.0.2"
+  },
+  "peerDependenciesMeta": {
+    "@react-native-firebase/messaging": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

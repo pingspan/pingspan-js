@@ -1,0 +1,4 @@
+{
+  "main": "../dist/keychain.js",
+  "types": "../dist/keychain.d.ts"
+}

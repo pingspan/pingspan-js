@@ -1,0 +1,4 @@
+{
+  "main": "../dist/expo-background-task.js",
+  "types": "../dist/expo-background-task.d.ts"
+}

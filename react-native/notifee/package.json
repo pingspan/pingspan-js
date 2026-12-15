@@ -1,0 +1,4 @@
+{
+  "main": "../dist/notifee.js",
+  "types": "../dist/notifee.d.ts"
+}

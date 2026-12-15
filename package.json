@@ -1,0 +1,19 @@
+{
+  "name": "pingspan-js",
+  "private": true,
+  "description": "PingSpan's JavaScript and TypeScript packages, copied from PingSpan's main repository on each release.",
+  "license": "MIT",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r build && pnpm -r typecheck",
+    "test": "pnpm -r build && pnpm -r test"
+  },
+  "devDependencies": {
+    "@redocly/cli": "2.82.0",
+    "openapi-typescript": "7.13.0"
+  }
+}

@@ -1,0 +1,13 @@
+# OpenAPI lint (API-1). recommended-strict turns every recommended warning into an error.
+extends:
+  - recommended-strict
+rules:
+  # Errors are documented once, as the shared `default` response (API-4).
+  operation-4xx-response: off
+  # The SDK and API are proprietary; there is no license to name.
+  info-license: off
+  # Only the local stack exists; replace the server URL when a deploy URL exists.
+  no-server-example.com: off
+  # Request schemas carry examples, which the conformance tests start from; they must
+  # match their schemas.
+  no-invalid-schema-examples: error

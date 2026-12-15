@@ -1,0 +1,18 @@
+name: Feature request
+description: Something a PingSpan package should do.
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options: ["@pingspan/sdk", "@pingspan/react", "@pingspan/react-native", "@pingspan/nestjs", "@pingspan/cli", "@pingspan/mcp", "The API"]
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: The problem first, then the change you would like.
+    validations:
+      required: true

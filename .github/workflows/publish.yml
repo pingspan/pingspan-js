@@ -1,0 +1,122 @@
+# Publishes a package to npm when its release tag, such as sdk-v0.9.0, arrives. PingSpan's
+# release copies each release here as one commit and then creates its tags, one per package,
+# so each tag starts one run. npm checks that a package's `repository.url` names the
+# repository that publishes it, and adds provenance only for a public one, so publishing
+# happens here and not in the private repository the packages are built in.
+#
+# To publish a tag again, re-run its run, or Run workflow with "Use workflow from" set to
+# the tag. A version npm already has is skipped.
+name: Publish
+
+on:
+  push:
+    tags: ["*-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Installs, builds and packs the tagged package with no npm credential and no OIDC
+  # token, so no install or build script runs next to a credential that can publish. A
+  # manual run from a branch fails at "Read the tag" instead of publishing nothing.
+  pack:
+    name: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      packed: ${{ steps.pack.outputs.packed }}
+    steps:
+      - name: Read the tag
+        id: target
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^(sdk|react|react-native|nestjs|cli|mcp)-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::not a package release tag: '$TAG'"
+            exit 1
+          fi
+          echo "paths=[\"${TAG%-v*}\"]" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tags, so the pack step can check the package's tag is this commit.
+          fetch-depth: 0
+          persist-credentials: false
+      # The release copies each release to main and tags it there: a tag on a commit main
+      # does not hold is refused, so no other branch's code reaches npm.
+      - name: Check the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME is at $(git rev-parse HEAD), which is not on main"
+            exit 1
+          fi
+      # No tool or package cache: a release build installs from the registry only, so a
+      # poisoned cache entry can't reach a published package (npm's trusted publishing
+      # guidance).
+      - name: Install Node and pnpm
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: node pnpm
+          cache: false
+      - run: timeout 300 pnpm install --frozen-lockfile
+      - name: Build and pack
+        id: pack
+        env:
+          PATHS: ${{ steps.target.outputs.paths }}
+        run: |
+          bash .github/scripts/publish-npm.sh pack "$PATHS" "$RUNNER_TEMP/npm-tarballs"
+          echo "packed=$(find "$RUNNER_TEMP/npm-tarballs" -name '*.tgz' | wc -l)" >>"$GITHUB_OUTPUT"
+      - if: steps.pack.outputs.packed != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarballs
+          path: ${{ runner.temp }}/npm-tarballs
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # Publishes the packed tarball with npm trusted publishing: npm swaps this job's OIDC
+  # token for a short-lived publish token, so no npm token is stored, and signs a
+  # provenance statement that links the version to this run and commit. It runs no
+  # install, build or package script. The `npm` environment only admits release tags, and
+  # each package's trusted publisher names this workflow file and that environment. Each
+  # tag runs on its own, so publish-npm.sh first waits, up to 15 minutes, for npm to have
+  # the SDK version the package depends on, which another tag's run publishes.
+  publish:
+    name: publish
+    needs: pack
+    if: needs.pack.outputs.packed != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/scripts/publish-npm.sh
+            .tool-versions
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Install Node
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: node
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: ${{ runner.temp }}/npm-tarballs
+      - name: Publish the tarball
+        env:
+          # Only for a new package's first version: npm can add a trusted publisher only to
+          # a package that exists. Unset otherwise.
+          NPM_BOOTSTRAP_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: bash .github/scripts/publish-npm.sh publish "$RUNNER_TEMP/npm-tarballs"

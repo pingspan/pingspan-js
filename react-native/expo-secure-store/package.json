@@ -1,0 +1,4 @@
+{
+  "main": "../dist/expo-secure-store.js",
+  "types": "../dist/expo-secure-store.d.ts"
+}

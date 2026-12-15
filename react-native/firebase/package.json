@@ -1,0 +1,4 @@
+{
+  "main": "../dist/firebase.js",
+  "types": "../dist/firebase.d.ts"
+}

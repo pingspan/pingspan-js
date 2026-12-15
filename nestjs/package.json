@@ -1,0 +1,67 @@
+{
+  "name": "@pingspan/nestjs",
+  "version": "0.4.1",
+  "description": "NestJS module for PingSpan: the server SDK as an injectable provider.",
+  "keywords": [
+    "pingspan",
+    "nestjs",
+    "chat",
+    "messaging",
+    "webhooks"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://pingspan.dev/docs/sdks/nestjs/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingspan/pingspan-js.git",
+    "directory": "nestjs"
+  },
+  "bugs": {
+    "url": "https://github.com/pingspan/pingspan-js/issues"
+  },
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node -e \"require('node:fs').writeFileSync('dist/cjs/package.json',JSON.stringify({type:'commonjs'}))\"",
+    "typecheck": "pnpm build && tsc -p test/tsconfig.json",
+    "test": "pnpm build && node --test --test-timeout=10000 test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@nestjs/common": "^11.0.0 || ^12.0.0",
+    "@pingspan/sdk": "workspace:^"
+  },
+  "devDependencies": {
+    "@nestjs/common": "12.6.3",
+    "@nestjs/core": "12.6.3",
+    "@nestjs/outbox": "1.0.0",
+    "@nestjs/platform-express": "12.6.3",
+    "@nestjs/platform-fastify": "12.6.3",
+    "@nestjs/testing": "12.6.3",
+    "@nestjs/webhooks": "1.0.0",
+    "@pingspan/sdk": "workspace:*",
+    "@types/node": "^26.6.6",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "typescript": "^7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

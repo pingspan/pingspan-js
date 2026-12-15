@@ -1,0 +1,82 @@
+{
+  "name": "@pingspan/react",
+  "version": "0.8.1",
+  "description": "Headless React hooks for PingSpan chat, for web and React Native: one provider runs the client, hooks read its state.",
+  "keywords": [
+    "pingspan",
+    "react",
+    "hooks",
+    "chat",
+    "messaging",
+    "realtime"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://pingspan.dev/docs/sdks/react/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingspan/pingspan-js.git",
+    "directory": "react"
+  },
+  "bugs": {
+    "url": "https://github.com/pingspan/pingspan-js/issues"
+  },
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      },
+      "default": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node -e \"require('node:fs').writeFileSync('dist/cjs/package.json',JSON.stringify({type:'commonjs'}))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json",
+    "test": "vitest run",
+    "size": "pnpm build && size-limit"
+  },
+  "peerDependencies": {
+    "@pingspan/sdk": "workspace:^",
+    "react": ">=19.1.0"
+  },
+  "devDependencies": {
+    "@pingspan/sdk": "workspace:^",
+    "@size-limit/preset-small-lib": "14.3.0",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.3",
+    "jsdom": "31.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "size-limit": "14.3.0",
+    "typescript": "^7.0.2",
+    "vitest": "5.1.2"
+  },
+  "size-limit": [
+    {
+      "name": "@pingspan/react (without the SDK and React)",
+      "path": "dist/esm/index.js",
+      "ignore": [
+        "@pingspan/sdk",
+        "react"
+      ],
+      "limit": "3.5 kB"
+    }
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

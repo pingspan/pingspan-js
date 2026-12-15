@@ -1,0 +1,35 @@
+# Copied from PingSpan's main repository with each release (CONTRIBUTING.md).
+packages:
+  - "sdk"
+  - "mcp"
+  - "cli"
+  - "react"
+  - "react-native"
+  - "nestjs"
+  - "nestjs/compat/*"
+
+allowBuilds:
+  esbuild: false
+  workerd: false
+  "@firebase/util": false
+  protobufjs: false
+  "@parcel/watcher": false
+
+minimumReleaseAgeExclude:
+  - glob@14.0.8
+
+overrides:
+  css-what@7.0.0: 8.1.0
+  miniflare>ws: 8.23.0
+  '@lhci/cli@0.16.1>chrome-launcher': 1.2.3
+  glob@7.2.3: 14.0.7
+  "@hey-api/shared>cross-spawn": 7.1.2
+  "@hey-api/json-schema-ref-parser>js-yaml": 4.3.2
+  "@firebase/firestore>@grpc/grpc-js": 1.14.7
+  glob@13.0.7: 14.0.8
+  glob@10.5.0: 14.0.8
+  minimatch@10.2.6: 11.0.10
+  minimatch@9.0.9: 11.0.10
+
+syncInjectedDepsAfterScripts:
+  - build

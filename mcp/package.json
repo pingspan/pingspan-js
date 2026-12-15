@@ -1,0 +1,60 @@
+{
+  "name": "@pingspan/mcp",
+  "mcpName": "dev.pingspan/mcp",
+  "version": "0.8.0",
+  "description": "MCP server for PingSpan: lets coding agents build and test a chat integration (test keys only), locally over stdio or hosted over HTTP.",
+  "keywords": [
+    "pingspan",
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "chat",
+    "messaging"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://pingspan.dev/docs/mcp/run-locally/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingspan/pingspan-js.git",
+    "directory": "mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/pingspan/pingspan-js/issues"
+  },
+  "bin": {
+    "pingspan-mcp": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "generate": "redocly bundle ../openapi/openapi.yaml --ext json --output src/gen/openapi.json && redocly bundle ../openapi/openapi.yaml --ext json --dereferenced --output src/gen/openapi.dereferenced.json",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "pnpm build && tsc -p test/tsconfig.json",
+    "test": "pnpm build && node --test --test-timeout=10000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@pingspan/sdk": "workspace:*",
+    "express": "5.3.0",
+    "jose": "6.3.0",
+    "oidc-provider": "9.16.0",
+    "pg": "8.23.1",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "^26.6.6",
+    "@types/oidc-provider": "9.16.0",
+    "@types/pg": "8.23.1",
+    "typescript": "^7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

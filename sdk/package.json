@@ -1,0 +1,81 @@
+{
+  "name": "@pingspan/sdk",
+  "version": "0.8.1",
+  "description": "TypeScript SDK for PingSpan chat: the browser and app client, and the server client with webhook verification.",
+  "keywords": [
+    "pingspan",
+    "chat",
+    "messaging",
+    "realtime",
+    "websocket",
+    "sdk",
+    "typescript"
+  ],
+  "type": "module",
+  "main": "./dist/cjs/client.js",
+  "types": "./dist/cjs/client.d.ts",
+  "typesVersions": {
+    "*": {
+      "server": [
+        "./dist/cjs/server.d.ts"
+      ]
+    }
+  },
+  "license": "MIT",
+  "homepage": "https://pingspan.dev/docs/sdks/typescript/server/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingspan/pingspan-js.git",
+    "directory": "sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/pingspan/pingspan-js/issues"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/client.d.ts",
+        "default": "./dist/esm/client.js"
+      },
+      "require": {
+        "types": "./dist/cjs/client.d.ts",
+        "default": "./dist/cjs/client.js"
+      },
+      "default": {
+        "types": "./dist/esm/client.d.ts",
+        "default": "./dist/esm/client.js"
+      }
+    },
+    "./server": {
+      "import": {
+        "types": "./dist/esm/server.d.ts",
+        "default": "./dist/esm/server.js"
+      },
+      "require": {
+        "types": "./dist/cjs/server.d.ts",
+        "default": "./dist/cjs/server.js"
+      },
+      "default": {
+        "types": "./dist/esm/server.d.ts",
+        "default": "./dist/esm/server.js"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "generate": "openapi-typescript ../openapi/openapi.yaml -o src/gen/openapi.ts",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node -e \"require('node:fs').writeFileSync('dist/cjs/package.json',JSON.stringify({type:'commonjs'}))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.cjs.json --noEmit",
+    "test": "pnpm run build && node --test --test-timeout=10000 test/*.test.ts test/*.test.cts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

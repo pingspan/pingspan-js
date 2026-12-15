@@ -1,0 +1,50 @@
+{
+  "name": "@pingspan/cli",
+  "version": "0.3.7",
+  "description": "The PingSpan command line: send test messages, trigger and watch webhook events, and manage API keys from the terminal.",
+  "keywords": [
+    "pingspan",
+    "cli",
+    "chat",
+    "messaging"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://pingspan.dev/docs/cli/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingspan/pingspan-js.git",
+    "directory": "cli"
+  },
+  "bugs": {
+    "url": "https://github.com/pingspan/pingspan-js/issues"
+  },
+  "bin": {
+    "pingspan": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "pnpm build && tsc -p test/tsconfig.json",
+    "test": "pnpm build && node --test --test-timeout=20000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@clack/prompts": "1.9.0",
+    "@napi-rs/keyring": "2.1.2",
+    "@pingspan/sdk": "workspace:*",
+    "commander": "15.1.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://pingspan.dev/docs
+    about: Guides, the API reference and the SDK references.
+  - name: Security report
+    url: https://pingspan.dev/security/#security-report
+    about: Report a vulnerability privately, not in an issue.

@@ -1,0 +1,30 @@
+name: Bug report
+description: Something in a PingSpan package does not work as documented.
+labels: [bug]
+body:
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options: ["@pingspan/sdk", "@pingspan/react", "@pingspan/react-native", "@pingspan/nestjs", "@pingspan/cli", "@pingspan/mcp"]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "0.9.0"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The smallest code that shows it, and any error with its stack. Leave out API keys and tokens.
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime
+      placeholder: "Node 26.13, Chrome 145, React Native 0.88 / Expo 58"

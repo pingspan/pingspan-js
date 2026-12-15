@@ -1,0 +1,39 @@
+{
+  "name": "nestjs-compat-nest11",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test --test-timeout=10000 nest11.test.mts && jest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@nestjs/common": "11.2.12",
+    "@nestjs/core": "11.2.12",
+    "@nestjs/platform-express": "11.2.12",
+    "@nestjs/platform-fastify": "11.2.12",
+    "@nestjs/testing": "11.2.12",
+    "@pingspan/nestjs": "workspace:*",
+    "@pingspan/sdk": "workspace:*",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  },
+  "dependenciesMeta": {
+    "@pingspan/nestjs": {
+      "injected": true
+    }
+  },
+  "devDependencies": {
+    "@types/jest": "29.5.14",
+    "@types/node": "^26.6.6",
+    "jest": "29.7.0",
+    "ts-jest": "29.4.15",
+    "typescript": "5.9.3"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testRegex": "\\.spec\\.ts$",
+    "transform": {
+      "^.+\\.ts$": "ts-jest"
+    }
+  }
+}
