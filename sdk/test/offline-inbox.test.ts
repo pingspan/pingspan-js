@@ -21,11 +21,7 @@ const page = (ids: string[], inboxSeq: number) => ({
 });
 
 /** An inbox over `store`, answering each request with `answer`. */
-function inboxOver(
-  store: ChatStore,
-  answer: (path: string) => Promise<unknown>,
-  owned = true,
-) {
+function inboxOver(store: ChatStore, answer: (path: string) => Promise<unknown>, owned = true) {
   const paths: string[] = [];
   const errors: unknown[] = [];
   const inbox = new Inbox({
@@ -35,6 +31,7 @@ function inboxOver(
     },
     state: "connected",
     connection: 1,
+    waitOnConnection: (ms: number) => new Promise<boolean>((r) => setTimeout(() => r(true), ms)),
     ack: () => {},
     presence: { receive: () => {}, follow: () => () => {} },
     store,
@@ -150,6 +147,7 @@ test("nothing is saved after sign-out, so the next user never sees it", async ()
       path === "/me/unread" ? { messages: 1, conversations: 1, mentions: 0 } : page(["cnv_a"], 1),
     state: "connected",
     connection: 1,
+    waitOnConnection: (ms: number) => new Promise<boolean>((r) => setTimeout(() => r(true), ms)),
     ack: () => {},
     presence: { receive: () => {} },
     store,
@@ -172,9 +170,23 @@ test("a store without an inbox, given as a promise, leaves the inbox to the netw
   const store = storeFor(
     Promise.resolve({
       ...Object.fromEntries(
-        ["messages", "saveMessages", "saveChanges", "position", "savePosition", "deleteConversation", "owner", "saveOwner", "writes", "saveWrite", "deleteWrite", "clear"].map(
-          (k) => [k, (bare[k as keyof MemoryStore] as (...a: unknown[]) => unknown).bind(bare)],
-        ),
+        [
+          "messages",
+          "saveMessages",
+          "saveChanges",
+          "position",
+          "savePosition",
+          "deleteConversation",
+          "owner",
+          "saveOwner",
+          "writes",
+          "saveWrite",
+          "deleteWrite",
+          "clear",
+        ].map((k) => [
+          k,
+          (bare[k as keyof MemoryStore] as (...a: unknown[]) => unknown).bind(bare),
+        ]),
       ),
     } as ChatStore),
   );
@@ -245,6 +257,7 @@ test("after sign-out, a client shows nothing the store held", async () => {
     rest: offline,
     state: "connected",
     connection: 1,
+    waitOnConnection: (ms: number) => new Promise<boolean>((r) => setTimeout(() => r(true), ms)),
     ack: () => {},
     presence: { receive: () => {} },
     store,

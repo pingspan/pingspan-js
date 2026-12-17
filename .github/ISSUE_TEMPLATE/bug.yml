@@ -6,7 +6,7 @@ body:
     id: package
     attributes:
       label: Package
-      options: ["@pingspan/sdk", "@pingspan/react", "@pingspan/react-native", "@pingspan/nestjs", "@pingspan/cli", "@pingspan/mcp"]
+      options: ["@pingspan/sdk", "@pingspan/react", "@pingspan/react-native", "@pingspan/nestjs", "@pingspan/ai", "@pingspan/cli", "@pingspan/mcp"]
     validations:
       required: true
   - type: input

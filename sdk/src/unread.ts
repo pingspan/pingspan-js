@@ -39,9 +39,16 @@ export interface UnreadSnapshot {
   counts: UnreadCounts | null;
 }
 
+/** The totals alone, from a server answer or another copy that may hold more. */
+export const toUnreadCounts = (c: UnreadCounts): UnreadCounts => ({
+  messages: c.messages,
+  conversations: c.conversations,
+  mentions: c.mentions,
+});
+
 const NO_DELTA: UnreadCounts = { messages: 0, conversations: 0, mentions: 0 };
 
-type UnreadClient = Pick<ChatClient, "rest" | "state" | "connection"> &
+type UnreadClient = Pick<ChatClient, "rest" | "state" | "connection" | "waitOnConnection"> &
   Partial<Pick<ChatClient, "store" | "storeOwned" | "reportStoreError" | "signedOut">>;
 
 /**
@@ -99,6 +106,22 @@ export class UnreadTotals {
    * would count it again, so one more read follows it.
    */
   markApplied() {
+    if (this.#started && this.#load.running !== null) void this.refresh().catch(() => undefined);
+  }
+
+  /**
+   * @internal The server answered a write with the totals after it, as a read of every
+   * conversation does: they count as a read begun now, and a read begun before it, which
+   * cannot hold the write, no longer replaces them.
+   */
+  answered(counts: UnreadCounts) {
+    this.#read = toUnreadCounts(counts);
+    this.#readAfter = this.#readsBegun++;
+    this.#load.show();
+    this.#save(this.#read);
+    this.#state.changed();
+    // A read on its way is dropped when it ends, yet the server may have counted a change
+    // after the write in it, such as a new message: one more read follows it.
     if (this.#started && this.#load.running !== null) void this.refresh().catch(() => undefined);
   }
 
@@ -216,11 +239,9 @@ export class UnreadTotals {
     }
     const after = this.#readsBegun++;
     const counts = await this.#client.rest<S["UnreadCounts"]>("GET", "/me/unread");
-    this.#read = {
-      messages: counts.messages,
-      conversations: counts.conversations,
-      mentions: counts.mentions,
-    };
+    // Totals a write answered after this read began are newer than what it read.
+    if (after < this.#readAfter) return;
+    this.#read = toUnreadCounts(counts);
     this.#readAfter = after;
     this.#save(this.#read);
   }

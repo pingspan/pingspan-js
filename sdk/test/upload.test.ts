@@ -18,6 +18,11 @@ interface Seen {
 const seen: Seen[] = [];
 /** How the stand-in store answers each PUT, in order; 200 once these run out. */
 let putAnswers: number[] = [];
+/** Called with each request as it ends, before its answer; completeFile answers after `completeMs`. */
+let onRequest: (method: string, url: string) => void = () => undefined;
+let completeMs = 0;
+/** Leaves each PUT unanswered. */
+let holdPut = false;
 
 const api = useStandInApi((req, res) => {
   const chunks: Buffer[] = [];
@@ -25,6 +30,7 @@ const api = useStandInApi((req, res) => {
   req.on("end", () => {
     const body = Buffer.concat(chunks);
     seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers, body });
+    onRequest(req.method ?? "", req.url ?? "");
     const file = {
       id: "file_1",
       state: "pending",
@@ -50,11 +56,15 @@ const api = useStandInApi((req, res) => {
         }),
       );
     } else if (req.method === "PUT" && req.url?.startsWith("/store/")) {
+      if (holdPut) return; // never answered: the bytes are still on their way
       res.writeHead(putAnswers.shift() ?? 200);
       res.end();
     } else if (req.method === "POST" && req.url === "/v1/files/file_1/complete") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ...file, state: "ready" }));
+      setTimeout(() => {
+        if (res.destroyed) return;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ...file, state: "ready" }));
+      }, completeMs);
     } else {
       res.writeHead(404);
       res.end();
@@ -64,6 +74,9 @@ const api = useStandInApi((req, res) => {
 beforeEach(() => {
   seen.length = 0;
   putAnswers = [];
+  onRequest = () => undefined;
+  completeMs = 0;
+  holdPut = false;
 });
 
 const chat = () => new ChatServer({ apiKey: "sk_test_x", baseUrl: api.baseUrl });
@@ -169,6 +182,37 @@ test("an aborted upload fails as upload_aborted", async () => {
   assert.equal(seen.length, 0);
 });
 
+const abortedUpload = (signal: AbortSignal) =>
+  assert.rejects(
+    chat().files.upload({
+      file: new Uint8Array([1]),
+      name: "a",
+      contentType: "a/b",
+      signal,
+    }),
+    { code: "upload_aborted" },
+  );
+
+test("an abort while the file is completed fails the upload at once", async () => {
+  const stop = new AbortController();
+  completeMs = 2_000; // the preview takes a while
+  onRequest = (_, url) => url.endsWith("/complete") && stop.abort();
+  const start = Date.now();
+  await abortedUpload(stop.signal);
+  assert.ok(Date.now() - start < 1_000, "the upload waited for completeFile");
+});
+
+test("an abort while a failed PUT waits to be tried again fails the upload at once", async (t) => {
+  const stop = new AbortController();
+  putAnswers = [503, 503];
+  t.mock.method(Math, "random", () => 1); // the first backoff is its whole 500 ms
+  onRequest = (method) => method === "PUT" && setTimeout(() => stop.abort(), 50);
+  const start = Date.now();
+  await abortedUpload(stop.signal);
+  assert.ok(Date.now() - start < 400, "the upload waited out the backoff");
+  assert.equal(seen.filter((s) => s.method === "PUT").length, 1);
+});
+
 test("a received external attachment sent on as it is goes by its URL, not as a file", () => {
   const external = {
     fileId: null,
@@ -218,8 +262,7 @@ test("a media service file goes by its storage and key, with no URL", () => {
 
 test("mediaServices.put sends the service's keys under its own name", async () => {
   await chat()
-    .mediaServices
-    .put({
+    .mediaServices.put({
       service: "cloudflare_images",
       accountHash: "Vi7wi5KSItxGFsWRG2Us6Q",
       signingKey: "0123456789abcdef0123456789abcdef",
@@ -244,8 +287,7 @@ test("mediaServices.put sends the service's keys under its own name", async () =
 
 test("mediaServices.put sends testKey as test_key so the keys are checked before they save", async () => {
   await chat()
-    .mediaServices
-    .put({
+    .mediaServices.put({
       service: "cloudflare_stream",
       customerCode: "f33zs165nr7gyfy4",
       keyId: "8f926b2b01f383510025a78a4dcbf6a0",
@@ -305,4 +347,34 @@ test("mediaFiles.reference asks for the file by storage and key", async () => {
     get?.url,
     "/v1/media_references?storage=cloudflare_images&key=2cdc28f0-017a-49c4-9ed7-87056c83901",
   );
+});
+
+test("an abort while the bytes are put fails the upload, and nothing is completed", async () => {
+  const stop = new AbortController();
+  holdPut = true;
+  onRequest = (method) => method === "PUT" && stop.abort();
+  await assert.rejects(
+    chat().files.upload({
+      file: new Uint8Array([1, 2, 3]),
+      name: "a",
+      contentType: "a/b",
+      signal: stop.signal,
+    }),
+    { code: "upload_aborted" },
+  );
+  assert.deepEqual(
+    seen.map((s) => s.method),
+    ["POST", "PUT"],
+  );
+});
+
+test("onProgress reports every byte sent once the PUT is done", async () => {
+  const progress: { sentBytes: number; totalBytes: number }[] = [];
+  await chat().files.upload({
+    file: new Uint8Array([1, 2, 3]),
+    name: "a",
+    contentType: "a/b",
+    onProgress: (p) => progress.push(p),
+  });
+  assert.deepEqual(progress.at(-1), { sentBytes: 3, totalBytes: 3 });
 });

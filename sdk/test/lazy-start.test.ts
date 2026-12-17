@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ChatClient } from "../dist/esm/client.js";
-import { useUnreachableSocket } from "./unreachable-socket.ts";
 import { MemoryStore } from "../dist/esm/store.js";
+import { useUnreachableSocket } from "./unreachable-socket.ts";
 
 /** A store another user left, which records every call made on it. */
 class Recording extends MemoryStore {
@@ -25,7 +25,6 @@ async function leftBy(userId: string) {
   store.calls = [];
   return store;
 }
-
 
 const socket = useUnreachableSocket();
 
@@ -55,7 +54,10 @@ test("the first connect() clears a store another user left, once", async () => {
   // reconnect loop never keeps the test run alive.
   try {
     void client.connect().catch(() => undefined);
-    await until(() => socket.opened >= 1 && store.calls.includes("writes"), "the first connect read");
+    await until(
+      () => socket.opened >= 1 && store.calls.includes("writes"),
+      "the first connect read",
+    );
     await client.disconnect();
     const before = socket.opened;
     void client.connect().catch(() => undefined);

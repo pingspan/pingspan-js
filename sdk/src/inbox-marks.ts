@@ -25,6 +25,12 @@ export type MarkAsk = { conversationId: string } & (
   | { kind: "membership"; update: MembershipUpdate }
   | { kind: "accept" }
   | { kind: "decline" }
+  | {
+      /** One conversation of a read of every conversation. */
+      kind: "readAll";
+      /** The seq of the latest message the server's read reaches, as the user asked. */
+      seq: number;
+    }
 );
 
 /**
@@ -38,7 +44,7 @@ export type Mark = MarkAsk &
         state: "applied";
         /**
          * For a read, the read receipt the server answered with; for an unread, the seq it
-         * marked from; 0 for the others.
+         * marked from; for a read of every conversation, the seq asked; 0 for the others.
          */
         applied: number;
         /** Your member as the server answered. */
@@ -57,7 +63,12 @@ export type Mark = MarkAsk &
  * the private fields, such as the unread count, on its own member only (openapi `Member`).
  */
 export function ownMember(e: InboxEntry): Member | undefined {
-  return e.conversation.members.find((m) => m.unreadCount !== null);
+  return ownOf(e.conversation.members);
+}
+
+/** Your own member among `members`, as ownMember finds it. */
+export function ownOf(members: readonly Member[]): Member | undefined {
+  return members.find((m) => m.unreadCount !== null);
 }
 
 /**
@@ -102,7 +113,8 @@ export function withMarks(e: InboxEntry, marks: readonly Mark[]): InboxEntry {
     else if (mark.kind === "read") {
       // A local read never moves past the latest message the entry holds.
       m = readTo(m, Math.min(mark.seq ?? 0, last), last);
-    } else {
+    } else if (mark.kind === "readAll") m = readAll(readTo(m, Math.min(mark.seq, last), last));
+    else {
       // As Core's mark_unread: the conversation shows again, marked from the seq or the
       // latest message. The count is the server's to make; a latest message from someone
       // else counts at least itself.
@@ -128,6 +140,15 @@ export function withMarks(e: InboxEntry, marks: readonly Mark[]): InboxEntry {
       members: e.conversation.members.map((x) => (x === own ? m : x)),
     },
   };
+}
+
+/**
+ * Your member as Core's mark_all_read leaves it after the read: no unread mark and nothing
+ * counted, whatever the counts said before. The same member when it already was.
+ */
+function readAll(m: Member): Member {
+  if (m.unreadFromSeq === null && m.unreadCount === 0 && m.mentionCount === 0) return m;
+  return { ...m, unreadFromSeq: null, unreadCount: 0, mentionCount: 0 };
 }
 
 /**
@@ -181,6 +202,15 @@ export function shows(e: InboxEntry, mark: Mark): boolean {
     return e.inboxSeq > mark.heldSeq || own.status === mark.member.status;
   if (mark.kind === "unread")
     return own.unreadFromSeq === mark.applied || e.inboxSeq > mark.heldSeq;
+  // A read of every conversation leaves no mark and nothing counted, so an entry that still
+  // counts something shows it only when it is newer than the one held at the answer: a
+  // later message or mark. The entry held then may count something the read cleared.
+  if (mark.kind === "readAll")
+    return (
+      own.readSeq >= mark.applied &&
+      ((own.unreadFromSeq === null && own.unreadCount === 0 && own.mentionCount === 0) ||
+        e.inboxSeq > mark.heldSeq)
+    );
   const cleared =
     own.unreadFromSeq === null || own.unreadFromSeq > (mark.seq ?? 0) || e.inboxSeq > mark.heldSeq;
   return own.readSeq >= mark.applied && cleared;

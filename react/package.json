@@ -1,6 +1,6 @@
 {
   "name": "@pingspan/react",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Headless React hooks for PingSpan chat, for web and React Native: one provider runs the client, hooks read its state.",
   "keywords": [
     "pingspan",
@@ -73,7 +73,7 @@
         "@pingspan/sdk",
         "react"
       ],
-      "limit": "3.75 kB"
+      "limit": "5 kB"
     }
   ],
   "publishConfig": {

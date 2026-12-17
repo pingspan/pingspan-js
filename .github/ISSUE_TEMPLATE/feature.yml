@@ -6,7 +6,7 @@ body:
     id: package
     attributes:
       label: Package
-      options: ["@pingspan/sdk", "@pingspan/react", "@pingspan/react-native", "@pingspan/nestjs", "@pingspan/cli", "@pingspan/mcp", "The API"]
+      options: ["@pingspan/sdk", "@pingspan/react", "@pingspan/react-native", "@pingspan/nestjs", "@pingspan/ai", "@pingspan/cli", "@pingspan/mcp", "The API"]
     validations:
       required: true
   - type: textarea

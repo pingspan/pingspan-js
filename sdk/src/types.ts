@@ -28,8 +28,18 @@ export interface Message {
   version: number;
   clientMessageId: string;
   senderId: string | null;
-  /** `attachment` when the message has attachments, with or without text. */
+  /**
+   * `attachment` when the message has attachments, with or without text; `custom` when it
+   * has a `customType` and only metadata, so its text is null. Show a type you do not know
+   * by its text, or skip it when it has none.
+   */
   type: WireMessage["type"];
+  /**
+   * What the message is in your app, such as `flight_options`, as its sender set it, or
+   * null. Show it your own way; its content is in `metadata`. A message the
+   * device's store kept from an SDK version before custom types lacks it: read that as null.
+   */
+  customType: string | null;
   text: string | null;
   attachments: Attachment[];
   /** The id of the message this one replies to, or null. */
@@ -78,7 +88,71 @@ export interface Message {
    * `skipLinkPreview`, the environment has link previews off, or the preview was removed.
    */
   linkPreview: LinkPreview | null;
+  /**
+   * An AI reply's stream, null on any other message. While `state` is
+   * `streaming` the agent is still writing it: `handle.state` shows its text so far in
+   * `text` and keeps it current from `message.delta` frames, and a member may stop it.
+   * Once `done`, `finishReason` says how it ended and `text` is what was stored. A message
+   * the device's store kept from an SDK version before AI replies lacks it: read that as
+   * null.
+   */
+  stream: MessageStream | null;
 }
+
+/** What an agent is doing for its reply. New values may come: show one you do not know as working. */
+export type AgentState = S["AgentState"];
+
+/** An AI reply's stream. */
+export interface MessageStream {
+  /** `streaming` while the agent writes it, `done` once it ended. New values may come. */
+  state: S["MessageStream"]["state"];
+  /**
+   * How it ended, null while it streams: `done` (its server finished it), `stopped` (a
+   * member or its server stopped it, or the agent left), `interrupted` (its server went
+   * quiet for 30 seconds or away) or `rejected` (the pre-send hook refused it). New values
+   * may come.
+   */
+  finishReason: S["MessageStream"]["finish_reason"];
+}
+
+/**
+ * What the agent writing a reply is doing now, live only, like typing: `thinking`, using a
+ * `tool` (with its `label`, such as "Searching flights"), `writing`, or hit an `error`.
+ */
+export interface AgentStatus {
+  conversationId: string;
+  /** The reply's message. */
+  messageId: string;
+  /** The agent's user id. */
+  userId: string;
+  state: AgentState;
+  /** The tool's label for `tool`, else null. */
+  label: string | null;
+}
+
+/**
+ * Text an AI reply grew by: `text` starts at `offset`, counted in Unicode code points (not
+ * UTF-16 units, so not JavaScript's `length`). The client already trimmed what it held, so
+ * deltas join without overlap; one from offset 0 replaces the text, as after a sync.
+ */
+export interface MessageDelta {
+  conversationId: string;
+  messageId: string;
+  offset: number;
+  text: string;
+}
+
+/** Whether `m` is an AI reply its agent is still writing. */
+export const isStreaming = (m: Pick<Message, "stream">): boolean => m.stream?.state === "streaming";
+
+/**
+ * The id of the AI reply in message `m`, for getReply or stopReply: `rpl_` and the
+ * conversation's and the message's ids without their prefixes.
+ */
+export const replyIdOf = (m: Pick<Message, "conversationId" | "id">): string =>
+  `rpl_${unprefixed(m.conversationId)}${unprefixed(m.id)}`;
+
+const unprefixed = (id: string): string => id.slice(id.indexOf("_") + 1);
 
 /**
  * The message a reply quotes: a summary of it, or `unavailable` when you may not see it,
@@ -100,6 +174,8 @@ export interface QuotedMessage {
   version: number;
   senderId: string | null;
   type: WireMessage["type"];
+  /** The parent's `customType`, so the quote of a custom message can name what it was. */
+  customType: string | null;
   /** The parent's text cut to its first 300 characters; null when it has none or was deleted. */
   text: string | null;
   attachments: Attachment[];
@@ -389,8 +465,19 @@ export type UploadedAttachmentInput = Exclude<AttachmentInput, LocalAttachmentIn
  * `UploadedAttachmentInput`, since a server has no device files to upload at replay.
  */
 export type MessageContent<A extends AttachmentInput = AttachmentInput> =
-  | { text: string; attachments?: A[] }
-  | { text?: string; attachments: [A, ...A[]] };
+  | { text: string; attachments?: A[]; customType?: string }
+  | { text?: string; attachments: [A, ...A[]]; customType?: string }
+  | {
+      text?: string;
+      attachments?: A[];
+      /**
+       * What the message is in your app, such as `flight_options`: 1 to 64 characters from
+       * a-z, 0-9, `_`, `.` and `-`. With no text or attachments, `metadata`
+       * holds its content and must not be empty; its `type` is then `custom`.
+       */
+      customType: string;
+      metadata: Record<string, unknown>;
+    };
 
 /**
  * Whether `x` names a managed file. A received external Attachment passed on as it is
@@ -713,8 +800,16 @@ export interface ConversationPage {
   nextCursor: string | null;
 }
 
+/**
+ * `user` for a person, `agent` for an AI agent that replies in conversations.
+ * Only your server acts as an agent, with the secret key: an agent gets no
+ * user token or socket. New values may be added.
+ */
+export type UserKind = "user" | "agent";
+
 export interface User {
   id: string;
+  kind: UserKind;
   name: string | null;
   imageUrl: string | null;
   metadata: Record<string, unknown>;
@@ -899,6 +994,8 @@ export const toMessage = (m: WireMessage): Message => ({
   clientMessageId: m.client_message_id,
   senderId: m.sender_id,
   type: m.type,
+  // A server from before custom types leaves the field out.
+  customType: m.custom_type ?? null,
   text: m.text,
   attachments: m.attachments.map(toAttachment),
   parentMessageId: m.parent_message_id,
@@ -917,6 +1014,8 @@ export const toMessage = (m: WireMessage): Message => ({
   reactions: m.reactions.map(toReaction),
   // A server from before link previews leaves the field out.
   linkPreview: m.link_preview ? toLinkPreview(m.link_preview) : null,
+  // A server from before AI replies leaves the field out.
+  stream: m.stream ? { state: m.stream.state, finishReason: m.stream.finish_reason } : null,
 });
 
 const toMessageParent = (p: S["ReplyParent"] | S["HiddenReplyParent"]): MessageParent =>
@@ -929,6 +1028,7 @@ const toMessageParent = (p: S["ReplyParent"] | S["HiddenReplyParent"]): MessageP
         version: p.version,
         senderId: p.sender_id,
         type: p.type,
+        customType: p.custom_type ?? null,
         text: p.text,
         attachments: p.attachments.map(toAttachment),
         createdAt: p.created_at,
@@ -967,6 +1067,7 @@ export const quoteOf = (m: Message): QuotedMessage => {
     version: m.version,
     senderId: m.senderId,
     type: m.type,
+    customType: m.customType,
     text: deleted || m.text === null ? null : cutQuoteText(m.text),
     attachments: deleted ? [] : m.attachments,
     createdAt: m.createdAt,
@@ -1506,8 +1607,16 @@ export interface Environment {
   /**
    * How many days an edit or a delete keeps the message's earlier content, for safety
    * reviews (`server.messages.versions`) and reports; 0 keeps none, the default. At most 90.
+   * Needs the Pro plan or higher (`plan_upgrade_required` below it).
    */
   messageVersionsDays: number;
+  /**
+   * How many days a delete keeps the message's uploaded files, readable only by your server
+   * through a report's copy of its versions and `server.messages.versions`; 0 deletes them
+   * with the message, the default. At most 30 and at most `messageVersionsDays`. Needs the
+   * Pro plan or higher (`plan_upgrade_required` below it).
+   */
+  deletedMessageFilesDays: number;
   /**
    * How many messages one user may send in a minute with a user token or over the socket;
    * 0 turns the limit off. Over it, a send fails with `send_limit_exceeded`.

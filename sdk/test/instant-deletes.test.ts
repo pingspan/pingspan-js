@@ -51,7 +51,11 @@ test("a queued delete shows a tombstone at once, then the server's", async () =>
   await flush();
   assert.equal(shownAt(state, "m1"), tombstone);
 
-  const server = msg(1, { version: 2, text: null, deletedAt: "2026-12-14T00:00:01Z" } as Partial<Msg>);
+  const server = msg(1, {
+    version: 2,
+    text: null,
+    deletedAt: "2026-12-14T00:00:01Z",
+  } as Partial<Msg>);
   h.emit("delete.sent", { writeId: "d1", message: server });
   await flush();
   assert.equal(shownAt(state, "m1"), server);
@@ -100,7 +104,10 @@ test("a send on its way that you delete leaves the list, then shows as a tombsto
   h.emit("delete.pending", pendingDelete("d1", { clientMessageId: "x" }));
   await flush();
   assert.deepEqual(state.get().messages, []);
-  h.emit("message.sent", { clientMessageId: "x", message: msg(1, { clientMessageId: "x", senderId: "me" }) });
+  h.emit("message.sent", {
+    clientMessageId: "x",
+    message: msg(1, { clientMessageId: "x", senderId: "me" }),
+  });
   await flush();
   assert.equal((shownAt(state, "x") as Msg).deletedAt, "2026-12-14T00:00:00.000Z");
 });
@@ -122,12 +129,17 @@ test("a delete made offline is pending at once, and leaves when discarded", asyn
 
   const deleted = handle.delete("m1");
   deleted.catch(() => undefined);
-  for (const until = Date.now() + 2000; pending.length === 0 && Date.now() < until; )
-    await flush();
+  for (const until = Date.now() + 2000; pending.length === 0 && Date.now() < until; ) await flush();
   assert.equal(pending.length, 1);
   assert.deepEqual(
     { ...pending[0], writeId: undefined, createdAt: undefined },
-    { writeId: undefined, conversationId: "cnv_1", message: "m1", status: "queued", createdAt: undefined },
+    {
+      writeId: undefined,
+      conversationId: "cnv_1",
+      message: "m1",
+      status: "queued",
+      createdAt: undefined,
+    },
   );
   assert.deepEqual(await handle.pendingDeletes(), pending);
 

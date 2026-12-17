@@ -65,9 +65,12 @@ test("an error's code and cause are kept, as the same fields", () => {
 test("an AggregateError's errors are kept, as the same fields", () => {
   const refused = (address: string) =>
     Object.assign(new Error(`connect ECONNREFUSED ${address}`), { code: "ECONNREFUSED" });
-  const err = Object.assign(new AggregateError([refused("::1:5432"), refused("127.0.0.1:5432")], ""), {
-    code: "ECONNREFUSED",
-  });
+  const err = Object.assign(
+    new AggregateError([refused("::1:5432"), refused("127.0.0.1:5432")], ""),
+    {
+      code: "ECONNREFUSED",
+    },
+  );
   const [line] = lines((log) => log.error({ err }, "x"));
   const logged = line?.err as { code?: string; errors?: { message: string; code?: string }[] };
   assert.equal(logged.code, "ECONNREFUSED");

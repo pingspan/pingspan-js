@@ -7,6 +7,7 @@ packages:
   - "react-native"
   - "nestjs"
   - "nestjs/compat/*"
+  - "ai"
 
 allowBuilds:
   esbuild: false
@@ -24,6 +25,7 @@ overrides:
   '@lhci/cli@0.16.1>chrome-launcher': 1.2.3
   glob@7.2.3: 14.0.7
   "@hey-api/shared>cross-spawn": 7.1.2
+  "@hey-api/shared>semver": 7.8.6
   "@hey-api/json-schema-ref-parser>js-yaml": 4.3.2
   "@firebase/firestore>@grpc/grpc-js": 1.14.7
   glob@13.0.7: 14.0.8

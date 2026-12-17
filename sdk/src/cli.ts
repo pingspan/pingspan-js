@@ -2,7 +2,7 @@
 // then a session token that buys 5-minute environment tokens. Only the PingSpan CLI uses
 // it; it lives in @pingspan/sdk/server so the CLI calls no endpoint by hand.
 import type { components } from "./gen/openapi.js";
-import { type HttpOptions, request } from "./http.js";
+import { defaultApiUrl, type HttpOptions, request } from "./http.js";
 
 type S = components["schemas"];
 
@@ -101,7 +101,7 @@ export class CommandLineSignIn {
 
   #http(token?: string): HttpOptions {
     return {
-      baseUrl: this.#opts.baseUrl ?? process.env.PINGSPAN_API_URL ?? "http://localhost:8080/v1",
+      baseUrl: this.#opts.baseUrl ?? defaultApiUrl(),
       credential: token === undefined ? undefined : async () => token,
       maxRetries: this.#opts.maxRetries,
       timeoutMs: this.#opts.timeoutMs,

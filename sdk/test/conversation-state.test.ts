@@ -16,7 +16,9 @@ function handle(
     pending?: () => Promise<unknown[]>;
     pendingReactions?: () => Promise<unknown[]>;
     renewLinks?: (messages: Msg[]) => Promise<Msg[]>;
-    userId?: string | null;
+    userId?: string | null | (() => string | null);
+    get?: () => Promise<unknown>;
+    heldConversation?: () => unknown;
   } = {},
 ) {
   return {
@@ -31,8 +33,13 @@ function handle(
     stored: opts.stored ?? quiet.stored,
     pending: opts.pending ?? quiet.pending,
     pendingReactions: opts.pendingReactions ?? quiet.pendingReactions,
-    userId: () => (opts.userId === undefined ? "me" : opts.userId),
+    userId:
+      typeof opts.userId === "function"
+        ? opts.userId
+        : () => (opts.userId === undefined ? "me" : opts.userId),
     renewLinks: opts.renewLinks ?? quiet.renewLinks,
+    get: opts.get ?? quiet.get,
+    heldConversation: opts.heldConversation ?? quiet.heldConversation,
   };
 }
 
@@ -277,6 +284,44 @@ test("get() returns the same snapshot until something changes", async () => {
   assert.equal(state.get(), before);
 });
 
+test("a live read receipt moves the reader's readSeq in the conversation", async () => {
+  const h = handle({
+    load: async () => [msg(1), msg(2)],
+    get: async () => ({
+      id: "c",
+      state: "active",
+      members: [
+        { userId: "me", readSeq: 2, deliveredSeq: 2 },
+        { userId: "bob", readSeq: 1, deliveredSeq: 1 },
+      ],
+    }),
+  });
+  const state = open(h);
+  await state.start();
+  h.emit("member.read", { userId: "bob", seq: 2 });
+  await flush();
+  assert.deepEqual(
+    state.get().conversation?.members.map((m) => [m.userId, m.readSeq, m.deliveredSeq]),
+    [
+      ["me", 2, 2],
+      ["bob", 2, 2],
+    ],
+  );
+});
+
+test("offline, the conversation comes from the inbox's copy until the server's", async () => {
+  const held = { id: "c", state: "active", members: [{ userId: "me", readSeq: 4 }] };
+  const h = handle({
+    load: async () => Promise.reject(new Error("offline")),
+    stored: async () => [msg(4), msg(5)],
+    heldConversation: () => held,
+    get: async () => Promise.reject(new Error("offline")),
+  });
+  const state = open(h);
+  await state.start();
+  assert.equal(state.get().conversation, held);
+});
+
 test("loadOlder adds the page before the oldest message and learns when none are left", async () => {
   const asked: number[] = [];
   const h = handle({
@@ -473,7 +518,10 @@ test("a UI's subscription renews links ten minutes before they expire, and stops
   const asked: string[][] = [];
   let state: ConversationState | null = null;
   const h = handle({
-    stored: async () => [msg(1, { attachments: links(60_000) }), msg(2, { attachments: links(86_400_000) })],
+    stored: async () => [
+      msg(1, { attachments: links(60_000) }),
+      msg(2, { attachments: links(86_400_000) }),
+    ],
     renewLinks: async (ms) => {
       asked.push(ms.map((m) => m.id));
       const renewed = ms.map((m) => ({ ...m, attachments: links(86_400_000) }));
@@ -734,8 +782,8 @@ test("nothing is overlaid before the user is known, nor on a deleted message", a
 
 test("reactions still queued show once the client learns its user", async () => {
   let me: string | null = null;
-  const h = { ...handle({ load: async () => [msg(1)] }), userId: () => me };
-  const state = open(h as ReturnType<typeof handle>);
+  const h = handle({ load: async () => [msg(1)], userId: () => me });
+  const state = open(h);
   await state.start();
   h.emit("reaction.pending", pendingReaction("r1", "m1"));
   await flush();

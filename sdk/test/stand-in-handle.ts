@@ -47,6 +47,8 @@ export function events() {
   };
 }
 
+const noAgents: readonly unknown[] = [];
+
 /** The handle's reads a test does not change: nothing pending, an active conversation. */
 export const quiet = {
   stored: async (): Promise<Msg[]> => [],
@@ -59,6 +61,9 @@ export const quiet = {
   get: async () => ({ id: "c", state: "active", members: [] }),
   status: () => "sent",
   quote: (_messageId: string): unknown => undefined,
+  heldConversation: (): unknown => null,
+  streamed: (_messageId: string): string | undefined => undefined,
+  agentStatuses: (): readonly unknown[] => noAgents,
 };
 
 // The state reads only the methods the stand-in has.

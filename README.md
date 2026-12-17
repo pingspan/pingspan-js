@@ -10,6 +10,7 @@ built to be set up by developers and their coding agents.
 | [`@pingspan/react`](react) | React hooks over the SDK's client | [React](https://pingspan.dev/docs/sdks/react/) |
 | [`@pingspan/react-native`](react-native) | Offline store, app lifecycle and push devices for React Native | [React Native](https://pingspan.dev/docs/sdks/react-native/) |
 | [`@pingspan/nestjs`](nestjs) | A NestJS module with webhook handlers | [NestJS](https://pingspan.dev/docs/sdks/nestjs/) |
+| [`@pingspan/ai`](ai) | Adapters that stream AI SDK, OpenAI and Anthropic answers as AI replies | [AI replies](https://pingspan.dev/docs/guides/stream-ai-replies/) |
 | [`@pingspan/cli`](cli) | The `pingspan` command line | [CLI](https://pingspan.dev/docs/cli/) |
 | [`@pingspan/mcp`](mcp) | The MCP server for coding agents | [MCP](https://pingspan.dev/docs/build-with-ai/hosted-mcp-server/) |
 

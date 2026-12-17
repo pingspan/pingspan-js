@@ -5,7 +5,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ChatClient } from "../dist/esm/client.js";
-import { Inbox } from "../dist/esm/inbox.js";
 import type { Member } from "../dist/esm/types.js";
 import type { QueuedWrite } from "../dist/esm/write-queue.js";
 import { useRecordingApi } from "./stand-in-api.ts";
@@ -171,7 +170,13 @@ test("an applied read shows until the inbox holds it, and the totals count it on
 
 test("a queued unread marks from the latest message and shows a hidden conversation", async () => {
   const f = await inboxWith([{ messages: 0, conversations: 0, mentions: 0 }]);
-  f.serverHolds({ read_seq: 5, unread_count: 0, mention_count: 0, unread_from_seq: null, hidden: true });
+  f.serverHolds({
+    read_seq: 5,
+    unread_count: 0,
+    mention_count: 0,
+    unread_from_seq: null,
+    hidden: true,
+  });
   await f.inbox.sync();
   assert.deepEqual(f.inbox.entries(), [], "hidden");
 
@@ -207,14 +212,26 @@ test("an applied unread shows the seq the server marked from until the inbox hol
 test("an applied read that only cleared a mark keeps it cleared until the inbox holds that", async () => {
   const f = await inboxWith([{ messages: 0, conversations: 0, mentions: 0 }]);
   // Read to the latest message, then marked unread from it: the receipt is there already.
-  f.serverHolds({ read_seq: 5, unread_count: 0, mention_count: 0, unread_from_seq: 5, hidden: false });
+  f.serverHolds({
+    read_seq: 5,
+    unread_count: 0,
+    mention_count: 0,
+    unread_from_seq: 5,
+    hidden: false,
+  });
   await f.inbox.sync();
   assert.equal(f.own()?.unreadFromSeq, 5);
   f.inbox.markQueued(read("r1", 5));
   // The server clears the mark without moving the receipt; its inbox event comes later.
   f.inbox.markApplied(read("r1", 5), member({ readSeq: 5, unreadFromSeq: null }));
   assert.equal(f.own()?.unreadFromSeq, null);
-  f.serverHolds({ read_seq: 5, unread_count: 0, mention_count: 0, unread_from_seq: null, hidden: false });
+  f.serverHolds({
+    read_seq: 5,
+    unread_count: 0,
+    mention_count: 0,
+    unread_from_seq: null,
+    hidden: false,
+  });
   await f.inbox.sync();
   assert.equal(f.own()?.unreadFromSeq, null);
 });

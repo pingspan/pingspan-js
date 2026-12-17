@@ -59,9 +59,15 @@ class ReplySocket {
     const f = JSON.parse(data);
     frames.push(f);
     const answer = (d: unknown) =>
-      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ op: "reply", ref: f.ref, ok: true, d }) }), 0);
+      setTimeout(
+        () => this.onmessage?.({ data: JSON.stringify({ op: "reply", ref: f.ref, ok: true, d }) }),
+        0,
+      );
     if (f.op === "hello")
-      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ op: "welcome", ref: f.ref, d: {} }) }), 0);
+      setTimeout(
+        () => this.onmessage?.({ data: JSON.stringify({ op: "welcome", ref: f.ref, d: {} }) }),
+        0,
+      );
     else if (f.op === "send")
       answer(
         wireMessage(1, {
@@ -190,21 +196,26 @@ test("a file on the device never reaches the wire as it is", () => {
   assert.throws(() => toWireAttachments([photo]), { code: "invalid_request" });
 });
 
-test("an upload the API answers with a 5xx keeps the send queued, not failed", async () => {
+test("an upload the API answers with a 5xx keeps the send queued, not failed", async (t) => {
+  const creates = () => seen.filter((r) => r.url === "/v1/files").length;
+  // createFile's retries wait no backoff; the queue's after them waits its whole step.
+  t.mock.method(Math, "random", () => (creates() >= 4 ? 1 : 0));
   createStatus = 503;
   const client = new ChatClient({ token: "t", apiUrl: api.baseUrl });
   await client.connect();
   const chat = client.conversation("c_1");
-  chat.send({ attachments: [photo] }).catch(() => undefined);
   const failed: unknown[] = [];
   chat.on("write.failed", (f) => failed.push(f));
-  // createFile is tried four times (its retries), then the queue defers the send.
-  await until(() => seen.filter((r) => r.url === "/v1/files").length >= 4, 8000);
-  await new Promise((r) => setTimeout(r, 50));
-  const [w] = await chat.writes();
-  assert.notEqual(w?.state, "failed");
-  assert.deepEqual(failed, []);
+  // createFile is tried four times (its retries), then the queue defers the send. Closed
+  // during the last try, the client sends nothing more: the queue once could try
+  // the upload again first, and that upload's retries landed in the next test.
+  chat.send({ attachments: [photo] }).catch(() => undefined);
+  await until(() => creates() >= 4);
   await client.disconnect();
+  // Deferred, the send is queued again, not failed.
+  while ((await chat.writes())[0]?.state !== "queued") await new Promise((r) => setTimeout(r, 2));
+  assert.deepEqual(failed, []);
+  assert.equal(creates(), 4);
 });
 
 test("the same file twice in one send uploads a file for each", async () => {
@@ -223,10 +234,12 @@ test("a kept copy is named after the file picked when the send names none", asyn
   const pending: LocalMessage[] = [];
   chat.on("message.pending", (l) => pending.push(l));
   chat
-    .send({ attachments: [{ file: { uri: "file:///cache/IMG_1.jpg" }, contentType: "image/jpeg" }] })
+    .send({
+      attachments: [{ file: { uri: "file:///cache/IMG_1.jpg" }, contentType: "image/jpeg" }],
+    })
     .catch(() => undefined);
   await until(() => pending.length > 0);
-  assert.equal((pending[0]?.attachments[0] as { name?: string }).name, "IMG_1.jpg");
+  assert.equal((pending[0]?.attachments[0] as { name?: string } | undefined)?.name, "IMG_1.jpg");
   await client.disconnect();
 });
 
@@ -235,7 +248,10 @@ test("a send saved on an earlier run finds its copy where the keeper locates it 
   const store = new MemoryStore();
   const k = keeper();
   const before = new ChatClient({ token: "t", apiUrl: api.baseUrl, store, files: k.files });
-  before.conversation("c_1").send({ attachments: [photo] }).catch(() => undefined);
+  before
+    .conversation("c_1")
+    .send({ attachments: [photo] })
+    .catch(() => undefined);
   while ((await store.writes()).length === 0) await new Promise((r) => setTimeout(r, 2));
   await before.disconnect();
   const moved = `${picked}#kept1`;

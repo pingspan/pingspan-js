@@ -2,7 +2,9 @@
 // its own, so every component on one conversation shares one copy.
 
 import {
+  type AgentStatus,
   type ChatClient,
+  type ConversationHandle,
   type ConversationSnapshot,
   firstLink,
   type InboxSnapshot,
@@ -14,7 +16,7 @@ import {
   type UnreadSnapshot,
   type UserPresence,
 } from "@pingspan/sdk";
-import { use, useCallback, useMemo, useSyncExternalStore } from "react";
+import { use, useCallback, useEffect, useMemo, useReducer, useSyncExternalStore } from "react";
 import { useChatClient, useClientOrNull } from "./context.js";
 import { identity, useSelected } from "./select.js";
 
@@ -45,6 +47,7 @@ const NO_USER_CONVERSATION = idle<ConversationSnapshot>({
   newerError: null,
   target: null,
   typing: [],
+  agents: [],
 });
 
 /** Picks the part of a snapshot a component renders, so other changes skip it. */
@@ -184,6 +187,23 @@ export function useUnreadCount(conversationId?: string): number {
 }
 
 /**
+ * Holds a use of the handle while the component is mounted, so the client frees it once
+ * no component shows the conversation (`ConversationHandle.retain()`). It holds the very
+ * handle the render read: one freed meanwhile comes back, as when Strict Mode mounts the
+ * component a second time.
+ */
+function useHeld(handle: ConversationHandle | null) {
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const end = handle?.retain();
+    // Freed before this commit, and the client gave out a newer handle meanwhile: this one
+    // stays freed and hears nothing, so the component renders again with the newer one.
+    if (handle && handle.client.conversation(handle.id) !== handle) rerender();
+    return end;
+  }, [handle]);
+}
+
+/**
  * A conversation as one snapshot: `{ status, error, conversation, deleted, messages,
  * hasOlder, older, olderError, typing }`, kept current. The first component that shows it
  * reads it. Pass `select` to render only for a part. `idle` and empty while the provider
@@ -199,7 +219,9 @@ export function useConversation<T>(
   opts: SelectOptions<ConversationSnapshot, T> = {},
 ): T | ConversationSnapshot {
   const client = useClientOrNull();
-  const state = client?.conversation(conversationId).state ?? NO_USER_CONVERSATION;
+  const handle = client?.conversation(conversationId) ?? null;
+  useHeld(handle);
+  const state = handle?.state ?? NO_USER_CONVERSATION;
   const start = useCallback(() => {
     if (client !== null && !client.signedOut)
       void client.conversation(conversationId).state.start();
@@ -230,7 +252,9 @@ export function useSuspenseConversation<T>(
   opts: SelectOptions<ConversationSnapshot, T> = {},
 ): T | ConversationSnapshot {
   const client = useChatClient();
-  const state = client.conversation(conversationId).state;
+  const handle = client.conversation(conversationId);
+  useHeld(handle);
+  const state = handle.state;
   // After sign-out there is no user to read for, as in useConversation: a handle opened
   // since then would otherwise fetch the signed-out user's messages again.
   if (!client.signedOut) {
@@ -359,6 +383,18 @@ const typingOf = (s: ConversationSnapshot) => s.typing;
 /** The other members typing in a conversation now; renders only when that changes. */
 export function useTyping(conversationId: string): readonly string[] {
   return useConversation(conversationId, { select: typingOf });
+}
+
+const newestAgentOf = (s: ConversationSnapshot) => s.agents.at(-1) ?? null;
+
+/**
+ * What the agent of the newest AI reply streaming in a conversation is doing:
+ * thinking, using a tool (with its label, such as "Searching flights"), writing, or hit an
+ * error; null when no reply streams or its agent said nothing yet. Renders only when that
+ * changes. The reply's text so far shows in its message, from `useMessages`.
+ */
+export function useAgentStatus(conversationId: string): AgentStatus | null {
+  return useConversation(conversationId, { select: newestAgentOf });
 }
 
 /**

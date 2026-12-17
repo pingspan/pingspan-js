@@ -1,0 +1,67 @@
+{
+  "name": "@pingspan/ai",
+  "version": "0.1.0",
+  "description": "Stream AI SDK, OpenAI and Anthropic answers into PingSpan conversations as AI replies.",
+  "keywords": [
+    "pingspan",
+    "chat",
+    "ai",
+    "llm",
+    "streaming",
+    "agents",
+    "openai",
+    "anthropic",
+    "vercel-ai-sdk"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://pingspan.dev/docs/guides/stream-ai-replies/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingspan/pingspan-js.git",
+    "directory": "ai"
+  },
+  "bugs": {
+    "url": "https://github.com/pingspan/pingspan-js/issues"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node -e \"require('node:fs').writeFileSync('dist/cjs/package.json',JSON.stringify({type:'commonjs'}))\"",
+    "typecheck": "pnpm build && tsc -p test/tsconfig.json",
+    "test": "pnpm build && node --test --test-timeout=10000 test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@pingspan/sdk": "workspace:^"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "1.18.0",
+    "@pingspan/sdk": "workspace:*",
+    "@types/node": "^26.6.6",
+    "ai": "7.1.2",
+    "openai": "7.71.0",
+    "typescript": "^7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

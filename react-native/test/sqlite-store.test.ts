@@ -8,7 +8,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { open } from "@op-engineering/op-sqlite";
-import { type InboxEntry, type Message, type QueuedWrite, quoteOf } from "@pingspan/sdk";
+import {
+  ChatClient,
+  type ChatStore,
+  type InboxEntry,
+  type Message,
+  type QueuedWrite,
+  type QuotedMessage,
+  quoteOf,
+  type SyncPosition,
+} from "@pingspan/sdk";
 import { migrations } from "../src/schema.ts";
 import {
   deleteSQLiteStore,
@@ -26,6 +35,7 @@ function message(conversationId: string, seq: number, version = seq, text = `m${
     clientMessageId: `${conversationId}-c${seq}`,
     senderId: "u1",
     type: "text",
+    customType: null,
     text,
     attachments: [],
     metadata: {},
@@ -39,6 +49,7 @@ function message(conversationId: string, seq: number, version = seq, text = `m${
     deletedAt: null,
     reactions: [],
     linkPreview: null,
+    stream: null,
     // Not a reply; the quote tests below build replies from this with a parent.
     parentMessageId: null,
     parent: null,
@@ -639,6 +650,29 @@ test("a message saved before quotes reads back quoting nothing, and the next rea
   assert.deepEqual(await store.messages("c1", 10), [reply]);
 });
 
+test("a message and its quote saved before custom types read back with none", async (t) => {
+  const dir = location(t);
+  const reply = quoting(message("c1", 2), 1);
+  const { customType: _type, parent, ...rest } = reply;
+  const { customType: _quoted, ...oldParent } = parent as QuotedMessage;
+  const old = { ...rest, parent: oldParent };
+  await storedAtVersion(dir, 7, old);
+
+  const store = await storeIn(dir);
+  t.after(() => store.close());
+  assert.deepEqual(await store.messages("c1", 10), [reply]);
+});
+
+test("a message saved before AI replies reads back as no reply", async (t) => {
+  const dir = location(t);
+  const { stream: _stream, ...old } = message("c1", 2);
+  await storedAtVersion(dir, 8, old);
+
+  const store = await storeIn(dir);
+  t.after(() => store.close());
+  assert.deepEqual(await store.messages("c1", 10), [message("c1", 2)]);
+});
+
 test("a copy of the same version replaces the one held when it quotes a newer parent, never an older, and an unavailable one stays", async (t) => {
   const store = await storeIn(location(t));
   t.after(() => store.close());
@@ -889,6 +923,25 @@ test("clear deletes the inbox and the unread totals", async (t) => {
   assert.equal(await store.unreadTotals(), null);
 });
 
+test("a draft is kept per conversation, outlives deleteConversation and goes with clear", async (t) => {
+  const dir = location(t);
+  const first = await storeIn(dir);
+  assert.equal(await first.draft("c1"), null);
+  const draft = { text: "see you", replyTo: null, savedAt: "2026-12-16T10:00:00.000Z" };
+  await first.saveDraft("c1", draft);
+  await first.deleteConversation("c1");
+  await first.close();
+  const second = await storeIn(dir);
+  t.after(() => second.close());
+  assert.deepEqual(await second.draft("c1"), draft);
+  assert.equal(await second.draft("c2"), null);
+  await second.saveDraft("c2", { ...draft, text: "other" });
+  await second.saveDraft("c1", null);
+  assert.equal(await second.draft("c1"), null);
+  await second.clear();
+  assert.equal(await second.draft("c2"), null);
+});
+
 test("an inbox save evicts no conversation, even past maxBytes", async (t) => {
   const store = await storeIn(location(t), { maxBytes: 64 * 1024 });
   t.after(() => store.close());
@@ -906,4 +959,184 @@ test("an inbox save evicts no conversation, even past maxBytes", async (t) => {
   });
   assert.equal((await store.messages("c1", 10)).length, 1);
   assert.equal((await store.inbox())?.entries.length, 100);
+});
+
+test("a 200-message ConversationHandle catch-up page runs 2 SQLiteStore write transactions instead of 400", async (t) => {
+  const realStore = await storeIn(location(t));
+  t.after(() => realStore.close());
+
+  let writeTransactions = 0;
+  let saveMessagesCalls = 0;
+  let savePositionCalls = 0;
+  const countingStore: ChatStore = {
+    messages: (id, limit) => realStore.messages(id, limit),
+    message: (id, mid) => realStore.message(id, mid),
+    saveMessages: async (msgs) => {
+      if (msgs.length > 0) writeTransactions++;
+      saveMessagesCalls++;
+      return realStore.saveMessages(msgs);
+    },
+    saveChanges: async (msgs) => {
+      if (msgs.length > 0) writeTransactions++;
+      return realStore.saveChanges(msgs);
+    },
+    position: (id) => realStore.position(id),
+    savePosition: async (id, pos: SyncPosition) => {
+      writeTransactions++;
+      savePositionCalls++;
+      return realStore.savePosition(id, pos);
+    },
+    deleteConversation: (id) => realStore.deleteConversation(id),
+    owner: () => realStore.owner(),
+    saveOwner: (userId) => realStore.saveOwner(userId),
+    writes: () => realStore.writes(),
+    saveWrite: (w) => realStore.saveWrite(w),
+    deleteWrite: (id) => realStore.deleteWrite(id),
+    clear: () => realStore.clear(),
+  };
+
+  const makeWire = (seq: number) => ({
+    id: `c_1-m${seq}`,
+    conversation_id: "c_1",
+    seq,
+    version: 1,
+    client_message_id: `c_1-c${seq}`,
+    sender_id: "u2",
+    type: "text",
+    text: `m${seq}`,
+    attachments: [],
+    metadata: {},
+    mentioned_user_ids: [],
+    mention_all: false,
+    silent: false,
+    moderation: "allowed",
+    moderation_skipped: false,
+    created_at: "2026-12-05T00:00:00Z",
+    edited_at: null,
+    deleted_at: null,
+    reactions: [],
+    link_preview: null,
+    parent_message_id: null,
+    parent: null,
+  });
+
+  const serverMessages = [makeWire(1)];
+
+  const realFetch = globalThis.fetch;
+  const realWs = globalThis.WebSocket;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    globalThis.WebSocket = realWs;
+  });
+
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+    if (url.pathname === "/v1/conversations/c_1") {
+      return json({
+        id: "c_1",
+        type: "group",
+        title: "t",
+        metadata: {},
+        members: [],
+        last_seq: serverMessages.length,
+        version: 1,
+        created_at: "2026-12-05T00:00:00Z",
+        updated_at: "2026-12-05T00:00:00Z",
+      });
+    }
+    if (url.pathname === "/v1/conversations/c_1/messages") {
+      const after = url.searchParams.get("after_seq");
+      if (after !== null) {
+        const data = serverMessages.filter((m) => m.seq > Number(after));
+        return json({ data, has_more: false });
+      }
+      return json({ data: serverMessages.slice(-50), has_more: false });
+    }
+    if (url.pathname === "/v1/conversations/c_1/events") {
+      return json({ data: [], has_more: false, version: 1 });
+    }
+    return json({ error: { code: "not_found", message: "nf" } });
+  }) as typeof fetch;
+
+  const sockets: FakeSocket[] = [];
+  class FakeSocket {
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+    readyState = 0;
+    constructor() {
+      sockets.push(this);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      }, 0);
+    }
+    send(data: string) {
+      const f = JSON.parse(data) as { op: string; ref?: string };
+      if (f.op === "hello") {
+        setTimeout(() => {
+          this.onmessage?.({ data: JSON.stringify({ op: "welcome", ref: f.ref, d: {} }) });
+        }, 0);
+      }
+    }
+    drop() {
+      this.readyState = 3;
+      setTimeout(() => this.onclose?.({ code: 1006, reason: "" }), 0);
+    }
+    close(code = 1000) {
+      this.readyState = 3;
+      setTimeout(() => this.onclose?.({ code, reason: "" }), 0);
+    }
+  }
+  Object.assign(globalThis, { WebSocket: FakeSocket });
+
+  const client = new ChatClient({
+    token: "t",
+    apiUrl: "http://api.test/v1",
+    wsUrl: "ws://ws.test/v1",
+    store: countingStore,
+  });
+  t.after(() => client.disconnect());
+
+  await client.connect();
+  const handle = client.conversation("c_1");
+  await handle.load();
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Reset counters before the 200-message reconnect catch-up page.
+  writeTransactions = 0;
+  saveMessagesCalls = 0;
+  savePositionCalls = 0;
+  for (let seq = 2; seq <= 201; seq++) serverMessages.push(makeWire(seq));
+
+  let emitted = 0;
+  let resolveDone!: () => void;
+  const done = new Promise<void>((r) => {
+    resolveDone = r;
+  });
+  handle.on("message.new", () => {
+    emitted++;
+    if (emitted === 200) resolveDone();
+  });
+
+  sockets.at(-1)?.drop();
+  client.reconnectNow();
+  await done;
+  await handle.close();
+
+  assert.equal(emitted, 200);
+  assert.equal(saveMessagesCalls, 1, "one saveMessages #tx for the 200-message page");
+  assert.equal(savePositionCalls, 1, "one savePosition #tx for the 200-message page");
+  assert.equal(writeTransactions, 2, "2 #tx transactions instead of 400");
+  assert.equal((await realStore.messages("c_1", 250)).length, 201);
+  assert.deepEqual(await realStore.position("c_1"), { lastSeq: 201, feedVersion: 1 });
 });

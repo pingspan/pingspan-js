@@ -2,6 +2,8 @@
 // subscribe() that says when it changed. React reads it with useSyncExternalStore; any
 // other UI can do the same with its own binding.
 
+import { notify } from "./listeners.js";
+
 /**
  * A value the SDK keeps current. get() returns the same object until the value changes,
  * so a UI can compare snapshots by identity; a changed value is a new object, and the
@@ -57,7 +59,7 @@ export class State<T> implements ReadableState<T> {
     this.#told = false;
     setTimeout(() => {
       this.#told = true;
-      for (const listener of [...this.#listeners]) listener();
+      notify([...this.#listeners]);
     }, 0);
   }
 }

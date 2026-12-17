@@ -10,6 +10,7 @@
 import { ChatError } from "./errors.js";
 import type { components } from "./gen/openapi.js";
 import { backoffMs } from "./http.js";
+import { notify } from "./listeners.js";
 
 type S = components["schemas"];
 
@@ -169,6 +170,8 @@ export class Presence {
    */
   resubscribe() {
     this.#disabled = false;
+    // A new connection starts the backoff over.
+    this.#failures = 0;
     // The new socket follows no one: a client that follows no one has nothing to tell it,
     // unless the old socket followed someone and a frame naming them is resent with the
     // frames still unanswered.
@@ -191,6 +194,8 @@ export class Presence {
       this.#send();
     } else {
       this.pause();
+      // An answer on its way is about the list Core dropped.
+      this.#generation++;
       // The socket follows no one now.
       this.#sent = "[]";
       this.#setDisabled(true);
@@ -224,7 +229,8 @@ export class Presence {
     const generation = ++this.#generation;
     this.#client.sendFrame("presence_sub", { user_ids: ids }).then(
       (d) => {
-        if (generation !== this.#generation) return;
+        // A late answer, after presence was switched off, fills nothing in again.
+        if (generation !== this.#generation || this.#disabled) return;
         this.#failures = 0;
         const data = (d as S["PresenceList"]).data;
         // Core follows only the users it answered for: the others, such as a user who no
@@ -233,7 +239,7 @@ export class Presence {
         for (const id of [...this.#presence.keys()]) {
           if (!followed.has(id)) {
             this.#presence.delete(id);
-            for (const fn of this.#clearedListeners) fn(id);
+            notify(this.#clearedListeners, id);
           }
         }
         for (const p of data) this.receive(p);
@@ -256,13 +262,13 @@ export class Presence {
     if (disabled) this.#presence.clear();
     if (disabled === this.#disabled) return;
     this.#disabled = disabled;
-    for (const fn of this.#switchListeners) fn(!disabled);
+    notify(this.#switchListeners, !disabled);
   }
 
   #set(p: UserPresence) {
     const held = this.#presence.get(p.userId);
     if (held && held.online === p.online && held.lastActiveAt === p.lastActiveAt) return;
     this.#presence.set(p.userId, p);
-    for (const fn of this.#listeners) fn(p);
+    notify(this.#listeners, p);
   }
 }

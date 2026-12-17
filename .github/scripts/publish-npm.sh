@@ -18,7 +18,7 @@ set -euo pipefail
 DEPS_WAIT_SECONDS="${DEPS_WAIT_SECONDS:-900}"
 
 # Dependency order: the SDK before the packages that depend on it.
-order=(sdk react react-native nestjs cli mcp)
+order=(sdk react react-native nestjs cli mcp ai)
 
 # Prints "yes" when npm has the spec (a package name, or name@version), "no" when npm
 # answers E404, and fails on any other error, such as a network failure. Only stdout says

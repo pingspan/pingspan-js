@@ -1,5 +1,5 @@
 // An HTTP server standing in for the API, for tests of the server client's requests.
-import { createServer, type RequestListener } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach } from "node:test";
 
@@ -27,6 +27,19 @@ export interface SeenRequest {
   idempotencyKey?: string;
 }
 
+/** Reads a request's method, URL, body and Idempotency-Key once its body has arrived. */
+export async function readRequest(req: IncomingMessage): Promise<SeenRequest> {
+  let body = "";
+  for await (const chunk of req) body += String(chunk);
+  const key = req.headers["idempotency-key"];
+  return {
+    method: req.method ?? "",
+    url: req.url ?? "",
+    body,
+    ...(typeof key === "string" ? { idempotencyKey: key } : {}),
+  };
+}
+
 /**
  * A stand-in that records every request, emptied before each test, and answers each with
  * the status and JSON body `answer` gives for it.
@@ -39,24 +52,12 @@ export function useRecordingApi(answer: (request: SeenRequest) => [number, unkno
   beforeEach(() => {
     seen.length = 0;
   });
-  const api = useStandInApi((req, res) => {
-    let body = "";
-    req.on("data", (c: Buffer) => {
-      body += c.toString();
-    });
-    req.on("end", () => {
-      const key = req.headers["idempotency-key"];
-      const request: SeenRequest = {
-        method: req.method ?? "",
-        url: req.url ?? "",
-        body,
-        ...(typeof key === "string" ? { idempotencyKey: key } : {}),
-      };
-      seen.push(request);
-      const [status, json] = answer(request);
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(json));
-    });
+  const api = useStandInApi(async (req, res) => {
+    const request = await readRequest(req);
+    seen.push(request);
+    const [status, json] = answer(request);
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(json));
   });
   return { api, seen };
 }

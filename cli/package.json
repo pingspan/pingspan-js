@@ -1,6 +1,6 @@
 {
   "name": "@pingspan/cli",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "The PingSpan command line: send test messages, trigger and watch webhook events, and manage API keys from the terminal.",
   "keywords": [
     "pingspan",

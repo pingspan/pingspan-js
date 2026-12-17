@@ -82,13 +82,13 @@ test("a presence_sub Core refused is not sent again until the list changes", asy
   assert.equal(c.sent.length, 2);
 });
 
+const carol = { user_id: "carol", online: false, last_active_at: null };
+const bobThenCarol = () =>
+  client([() => Promise.resolve({ data: [bob] }), () => Promise.resolve({ data: [carol] })]);
+
 test("a user Core no longer answers for has no presence", async () => {
-  const carol = { user_id: "carol", online: false, last_active_at: null };
-  const c = client([
-    () => Promise.resolve({ data: [bob] }),
-    // Bob no longer shares a conversation with the user.
-    () => Promise.resolve({ data: [carol] }),
-  ]);
+  // On the second answer, Bob no longer shares a conversation with the user.
+  const c = bobThenCarol();
   const presence = new Presence(c);
   presence.follow(["bob"]);
   await tick();
@@ -109,7 +109,10 @@ test("a client that follows no one sends nothing after a welcome", async () => {
 });
 
 test("a presence_switched frame drops what was heard when off, and follows again when on", async () => {
-  const c = client([() => Promise.resolve({ data: [bob] }), () => Promise.resolve({ data: [bob] })]);
+  const c = client([
+    () => Promise.resolve({ data: [bob] }),
+    () => Promise.resolve({ data: [bob] }),
+  ]);
   const presence = new Presence(c);
   const heard: boolean[] = [];
   presence.on("switched", (enabled) => heard.push(enabled));
@@ -134,8 +137,7 @@ test("a presence_switched frame drops what was heard when off, and follows again
 });
 
 test("cleared fires when Core drops a previously tracked user from a presence_sub reply", async () => {
-  const carol = { user_id: "carol", online: false, last_active_at: null };
-  const c = client([() => Promise.resolve({ data: [bob] }), () => Promise.resolve({ data: [carol] })]);
+  const c = bobThenCarol();
   const presence = new Presence(c);
   const cleared: string[] = [];
   presence.on("cleared", (id) => cleared.push(id));
@@ -151,7 +153,10 @@ test("cleared fires when Core drops a previously tracked user from a presence_su
 });
 
 test("a user unfollowed and followed again before the list goes out is asked for again", async () => {
-  const c = client([() => Promise.resolve({ data: [bob] }), () => Promise.resolve({ data: [bob] })]);
+  const c = client([
+    () => Promise.resolve({ data: [bob] }),
+    () => Promise.resolve({ data: [bob] }),
+  ]);
   const presence = new Presence(c);
   const stop = presence.follow(["bob"]);
   await tick();
@@ -163,4 +168,16 @@ test("a user unfollowed and followed again before the list goes out is asked for
   await tick();
   assert.equal(c.sent.length, 2, "the same list went out again");
   assert.equal(presence.get("bob")?.online, true);
+});
+
+test("an answer that comes after presence was switched off shows no one", async () => {
+  let answer: (d: unknown) => void = () => {};
+  const c = client([() => new Promise((r) => (answer = r))]);
+  const presence = new Presence(c);
+  presence.follow(["bob"]);
+  await tick();
+  presence.switched(false);
+  answer({ data: [bob] });
+  await tick();
+  assert.equal(presence.get("bob"), undefined);
 });

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.0 (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sdk:** stream AI replies into handle.state on devices
+* **api:** send custom messages with their content in metadata
+
+### Features
+
+* **api:** send custom messages with their content in metadata
+* **sdk:** add the conversation composer with drafts kept in the store
+* **sdk:** stream AI replies into handle.state on devices
+
+
+### Performance Improvements
+
+* **sdk:** batch page persistence inside ConversationHandle sync loops
+* **sdk:** catch up on-screen conversations first after a reconnect
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @pingspan/sdk bumped to 0.10.0
+  * peerDependencies
+    * @pingspan/sdk bumped to 0.10.0
+
 ## 0.7.3 (2026-12-15)
 
 

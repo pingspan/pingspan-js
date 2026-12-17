@@ -1,4 +1,4 @@
-import { ChatError, idempotencyRetryHint } from "./errors.js";
+import { ChatError, clientMessageIdRetryHint, idempotencyRetryHint } from "./errors.js";
 
 export interface HttpOptions {
   baseUrl: string;
@@ -30,6 +30,42 @@ export interface RequestPolicy {
   headers?: Record<string, string>;
   /** Whether the SDK made up the Idempotency-Key, so a new call would send another. */
   keyGenerated?: boolean;
+  /** Ends the request and its retries; it then rejects with an `aborted` error. */
+  signal?: AbortSignal;
+}
+
+/** The API of a local development stack. */
+export const LOCAL_API_URL = "http://localhost:8080/v1";
+
+/** The API a server calls when none is given: PINGSPAN_API_URL, or a local API. */
+export function defaultApiUrl(): string {
+  // Runtimes without Node's globals, such as Workers without nodejs_compat, have no process.
+  const env = typeof process === "undefined" ? undefined : process.env;
+  return env?.PINGSPAN_API_URL ?? LOCAL_API_URL;
+}
+
+/**
+ * A request path whose every interpolated value is one path segment, percent-encoded, so an
+ * id from outside, such as `cnv_x/../../users/u?`, can never name another resource. A
+ * value that is empty, `.` or `..`, which URLs read as no segment or a step up, is refused
+ * with `invalid_request` before anything is sent.
+ */
+export function apiPath(strings: TemplateStringsArray, ...segments: (string | number)[]): string {
+  let path = strings[0] ?? "";
+  segments.forEach((value, i) => {
+    path += pathSegment(String(value)) + (strings[i + 1] ?? "");
+  });
+  return path;
+}
+
+function pathSegment(value: string): string {
+  if (value === "" || value === "." || value === "..")
+    throw new ChatError(
+      `${JSON.stringify(value)} is not an id: an id in a request path can't be empty, "." or "..".`,
+      "invalid_request",
+      0,
+    );
+  return encodeURIComponent(value);
 }
 
 /** JSON request with typed errors, retried as `policy` allows. */
@@ -45,6 +81,8 @@ export async function request<T>(
   const maxRetries =
     retry === "never" ? 0 : Math.min(policy.maxRetries ?? clientRetries, clientRetries);
   const attemptTimeoutMs = Math.max(opts.timeoutMs ?? 10_000, policy.minTimeoutMs ?? 0);
+  // A base URL given with a trailing slash would make every path start with two.
+  const url = opts.baseUrl.replace(/\/+$/, "") + path;
   // A key's first request may still run after its attempt lost the answer, such as when
   // the attempt timed out. Retries that find it running wait for it, without spending
   // maxRetries, for up to one attempt's time from the first answer that it is in use; a
@@ -59,28 +97,28 @@ export async function request<T>(
       `The answer to ${method} ${path} was ${cause}, so whether it took effect is unknown. ${policy.ifLost ?? ""}`.trimEnd(),
       "outcome_unknown",
       0,
-      null,
-      null,
-      true,
+      { mayHaveApplied: true },
     );
   // A keyed write that may have been applied names its key, so the caller can retry it
   // with the same key and get its answer instead of repeating it.
   const withKey = (err: ChatError): ChatError =>
     key === null || !err.mayHaveApplied
       ? err
-      : new ChatError(
-          `${err.message}${idempotencyRetryHint(key)}`,
-          err.code,
-          err.status,
-          err.requestId,
-          err.docUrl,
-          true,
-          err.retryAfterMs,
-          key,
-          policy.keyGenerated ?? false,
-        );
+      : new ChatError(`${err.message}${idempotencyRetryHint(key)}`, err.code, err.status, {
+          ...err.details,
+          idempotencyKey: key,
+          keyGenerated: policy.keyGenerated ?? false,
+        });
+  const cancelled = () =>
+    new ChatError(`${method} ${path} was cancelled`, "aborted", 0, { mayHaveApplied: uncertain });
+  // Waits out a backoff, ending early when the request is cancelled.
+  const pause = async (ms: number) => {
+    await sleep(ms, policy.signal);
+    if (policy.signal?.aborted) throw cancelled();
+  };
   let attempt = 0;
   for (;;) {
+    if (policy.signal?.aborted) throw cancelled();
     let res: Response;
     let text: string;
     const timeoutMs =
@@ -96,20 +134,38 @@ export async function request<T>(
       authorization = opts.credential ? `Bearer ${await opts.credential()}` : undefined;
     } catch (cause) {
       if (cause instanceof ChatError) {
-        // Whether the minting call may have been applied says nothing of this request.
-        if (!cause.mayHaveApplied || uncertain) throw cause;
-        throw new ChatError(
-          cause.message,
-          cause.code,
-          cause.status,
-          cause.requestId,
-          cause.docUrl,
-          false,
-          cause.retryAfterMs,
+        // Whether the minting call may have been applied says nothing of this request;
+        // whether an earlier attempt of this one did, whose answer was lost, does. The
+        // minting call's own key is not this request's, so it is not passed on.
+        const foreignKey =
+          cause.idempotencyKey !== null || cause.clientMessageId !== null || cause.keyGenerated;
+        // Nor is the advice to retry with that key, which would name another request's.
+        let message = cause.message;
+        if (cause.clientMessageId !== null)
+          message = withoutSuffix(message, clientMessageIdRetryHint(cause.clientMessageId));
+        if (cause.idempotencyKey !== null)
+          message = withoutSuffix(message, idempotencyRetryHint(cause.idempotencyKey));
+        throw withKey(
+          cause.mayHaveApplied === uncertain && !foreignKey
+            ? cause
+            : new ChatError(
+                uncertain && !cause.mayHaveApplied
+                  ? `${message} An earlier attempt of ${method} ${path} lost its answer, so it may have taken effect.`
+                  : message,
+                cause.code,
+                cause.status,
+                {
+                  ...cause.details,
+                  mayHaveApplied: uncertain,
+                  idempotencyKey: null,
+                  clientMessageId: null,
+                  keyGenerated: false,
+                },
+              ),
         );
       }
       if (attempt < maxRetries) {
-        await backoff(attempt++);
+        await pause(backoffMs(attempt++));
         continue;
       }
       // Only an earlier attempt, whose answer was lost, may have been applied.
@@ -118,14 +174,13 @@ export async function request<T>(
           `Couldn't get a credential for ${method} ${path}: ${String(cause)}`,
           "network_error",
           0,
-          null,
-          null,
-          uncertain,
+          { mayHaveApplied: uncertain },
         ),
       );
     }
+    const signal = attemptSignal(timeoutMs, policy.signal);
     try {
-      res = await fetch(opts.baseUrl + path, {
+      res = await fetch(url, {
         method,
         headers: {
           ...(authorization ? { Authorization: authorization } : {}),
@@ -133,15 +188,16 @@ export async function request<T>(
           ...policy.headers,
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal.signal,
       });
       // A connection that breaks while the body streams is a network error too.
       text = await res.text();
     } catch (cause) {
       uncertain = true;
+      if (policy.signal?.aborted) throw cancelled();
       if (retry !== "replay") throw outcomeUnknown(`lost (${String(cause)})`);
       if (attempt < maxRetries) {
-        await backoff(attempt++);
+        await pause(backoffMs(attempt++));
         continue;
       }
       throw withKey(
@@ -149,11 +205,11 @@ export async function request<T>(
           `Network error calling ${method} ${path}: ${String(cause)}`,
           "network_error",
           0,
-          null,
-          null,
-          true,
+          { mayHaveApplied: true },
         ),
       );
+    } finally {
+      signal.done();
     }
     const json = parseJson(text);
     // A 204 is a success without a body, as is a 202 that only queued the work.
@@ -168,9 +224,7 @@ export async function request<T>(
             `No JSON object in the ${res.status} response to ${method} ${path}`,
             "invalid_response",
             res.status,
-            res.headers.get("x-request-id"),
-            null,
-            true,
+            { requestId: res.headers.get("x-request-id"), mayHaveApplied: true },
           ),
         );
       return { status: res.status, data: json as T };
@@ -179,22 +233,24 @@ export async function request<T>(
       return { status: 204, data: null as T };
     const e = errorFields(json);
     const wait = retryAfterMs(res);
-    const err = new ChatError(
+    const err: ChatError = new ChatError(
       e.message ?? `HTTP ${res.status}`,
       e.code ?? "unknown",
       res.status,
-      e.request_id ?? res.headers.get("x-request-id"),
-      e.doc_url ?? null,
-      // A key in use belongs to a request that is still running and may yet apply.
-      uncertain || res.status >= 500 || e.code === "idempotency_key_in_use",
-      wait,
+      {
+        requestId: e.request_id ?? res.headers.get("x-request-id"),
+        docUrl: e.doc_url ?? null,
+        // A key in use belongs to a request that is still running and may yet apply.
+        mayHaveApplied: uncertain || res.status >= 500 || e.code === "idempotency_key_in_use",
+        retryAfterMs: wait,
+      },
     );
     uncertain = err.mayHaveApplied;
     if (uncertain && retry !== "replay") throw outcomeUnknown(`HTTP ${res.status}`);
     if (err.code === "idempotency_key_in_use" && maxRetries > 0) {
       inUseDeadline ??= Date.now() + attemptTimeoutMs;
       if (Date.now() + (wait ?? 1000) < inUseDeadline) {
-        await sleepJittered(wait ?? 1000);
+        await pause(jittered(wait ?? 1000));
         waitingForKey = true;
         continue;
       }
@@ -202,13 +258,17 @@ export async function request<T>(
     // A server that asks for a longer wait than the SDK would sleep answers the same way
     // to an earlier retry, so the error goes to the caller at once.
     if (err.retryable && attempt < maxRetries && (wait === null || wait <= MAX_RETRY_WAIT_MS)) {
-      await (wait === null ? backoff(attempt) : sleepJittered(wait));
+      await pause(wait === null ? backoffMs(attempt) : jittered(wait));
       attempt++;
       continue;
     }
     throw withKey(err);
   }
 }
+
+/** `text` without `suffix` at its end, or as it is when it does not end with it. */
+const withoutSuffix = (text: string, suffix: string): string =>
+  text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
 
 /**
  * The parsed body: null when empty, undefined when it is not JSON (such as a proxy's HTML
@@ -256,28 +316,68 @@ function retryAfterMs(res: Response): number | null {
 }
 
 /**
- * Waits ms plus up to a second of jitter, so clients refused together under one limit do
- * not all retry in the same instant.
+ * ms plus up to a second of jitter, so clients refused together under one limit do not all
+ * retry in the same instant.
  */
-function sleepJittered(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms + Math.random() * 1000));
+function jittered(ms: number): number {
+  return ms + Math.random() * 1000;
+}
+
+/** Waits ms, or until signal aborts, leaving no timer behind. */
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * The signal one attempt is sent with: it ends after timeoutMs or when signal aborts.
+ * Built by hand, since AbortSignal.any is missing on some React Native engines; the
+ * listener goes once the attempt is answered (`done`), so a long-lived signal keeps none.
+ */
+function attemptSignal(
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): { signal: AbortSignal; done: () => void } {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!signal) return { signal: timeout, done: () => undefined };
+  const controller = new AbortController();
+  // Keeps the reason, so a timed-out attempt still says it timed out.
+  const cancel = () => controller.abort(signal.reason);
+  const expire = () => controller.abort(timeout.reason);
+  if (signal.aborted) cancel();
+  signal.addEventListener("abort", cancel, { once: true });
+  timeout.addEventListener("abort", expire, { once: true });
+  return {
+    signal: controller.signal,
+    done: () => {
+      signal.removeEventListener("abort", cancel);
+      timeout.removeEventListener("abort", expire);
+    },
+  };
 }
 
 /** The longest wait between reconnect attempts, the server's advice included. */
 export const MAX_BACKOFF_MS = 30_000;
 
-/** Exponential backoff with full jitter: base 500 ms, cap 30 s. */
-export function backoff(attempt: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, backoffMs(attempt)));
-}
-
 /**
  * Runs a read the client starts itself, retrying a retryable failure with backoff while
- * the client stays connected on the same connection and `wanted()` holds. A failure it
- * gives up on stays in the read's own state; it never rejects.
+ * the client stays connected on the same connection and `wanted()` holds. The wait ends
+ * with that connection, so no timer outlives a drop or disconnect(). A failure it gives up
+ * on stays in the read's own state; it never rejects.
  */
 export async function retryWhileConnected(
-  client: { readonly state: string; readonly connection: number },
+  client: {
+    readonly connection: number;
+    waitOnConnection(ms: number, connection: number): Promise<boolean>;
+  },
   read: () => Promise<void>,
   wanted: () => boolean = () => true,
 ): Promise<void> {
@@ -289,8 +389,7 @@ export async function retryWhileConnected(
     } catch (e) {
       if (!(e instanceof ChatError && e.retryable)) return;
     }
-    await backoff(attempt);
-    if (!wanted() || client.state !== "connected" || client.connection !== connection) return;
+    if (!(await client.waitOnConnection(backoffMs(attempt), connection)) || !wanted()) return;
   }
 }
 
@@ -347,6 +446,11 @@ export async function putObject(
 ): Promise<void> {
   const size = body instanceof Blob ? body.size : body.byteLength;
   const maxRetries = opts.maxRetries ?? 3;
+  // The backoff between attempts ends with an abort, too.
+  const pause = async (attempt: number) => {
+    await sleep(backoffMs(attempt), opts.signal);
+    if (opts.signal?.aborted) throw aborted();
+  };
   for (let attempt = 0; ; attempt++) {
     if (opts.signal?.aborted) throw aborted();
     let status: number;
@@ -359,7 +463,7 @@ export async function putObject(
       if (cause instanceof ChatError) throw cause;
       if (opts.signal?.aborted) throw aborted();
       if (attempt < maxRetries) {
-        await backoff(attempt);
+        await pause(attempt);
         continue;
       }
       throw new ChatError(`Network error uploading the file: ${String(cause)}`, "network_error", 0);
@@ -369,7 +473,7 @@ export async function putObject(
       return;
     }
     if ((status >= 500 || status === 429) && attempt < maxRetries) {
-      await backoff(attempt);
+      await pause(attempt);
       continue;
     }
     if (status >= 500 || status === 429)

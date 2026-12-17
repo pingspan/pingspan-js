@@ -58,7 +58,7 @@ function Chat({ conversationId }: { conversationId: string }) {
   hooks (`useMessages`, `useTyping`, `useUnreadCount`, `usePresence`, `useConnection`)
   are fixed selections.
 - **Writes**: `useSendMessage`, `useEditMessage`, `useDeleteMessage`, `useAddReaction`,
-  `useRemoveReaction`, `useMarkRead`, `useMarkUnread`, `useTypingSignal`, `useRetryWrite`,
+  `useRemoveReaction`, `useMarkRead`, `useMarkUnread`, `useMarkAllRead`, `useTypingSignal`, `useRetryWrite`,
   `useDiscardWrite` and `useSignOut` each return a stable function. A send shows at once
   as a `queued` row, offline too.
 - **React Native**: pass the device store and the platform parts from

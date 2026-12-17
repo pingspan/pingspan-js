@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.10.0 (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sdk:** stream AI replies into handle.state on devices
+* **api:** send custom messages with their content in metadata
+
+### Features
+
+* **api:** send custom messages with their content in metadata
+* **react:** add useAgentStatus and useStopReply for AI replies
+* **sdk:** add the conversation composer with drafts kept in the store
+* **sdk:** add toConversationView for conversation list rows
+* **sdk:** free conversation handles with release() and retain()
+* **sdk:** group messages, the new messages line and seen marks
+* **sdk:** mark every conversation read from the device, shown at once
+* **sdk:** stream AI replies into handle.state on devices
+* **site:** add the AI replies band and the /ai page
+* **ui:** add the message list, toMessageView and the chat-thread block
+* **ui:** show photos and view-once files full screen in the chat thread
+
+
+### Bug Fixes
+
+* **react:** call stopReply through the handle callback in useStopReply
+
+
+### Performance Improvements
+
+* **sdk:** catch up on-screen conversations first after a reconnect
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @pingspan/sdk bumped to 0.10.0
+  * peerDependencies
+    * @pingspan/sdk bumped to 0.10.0
+
 ## 0.9.0 (2026-12-15)
 
 

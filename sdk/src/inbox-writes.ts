@@ -24,6 +24,7 @@ export const isOwnWrite = (w: QueuedWrite): w is OwnWrite =>
 export const toLocal = (w: QueuedSend): LocalMessage => ({
   clientMessageId: w.id,
   conversationId: w.conversationId,
+  customType: w.customType ?? null,
   text: w.text,
   attachments: w.attachments,
   parentMessageId: w.parentMessageId,

@@ -8,7 +8,10 @@ import { test } from "node:test";
 import { ChatError } from "../dist/esm/client.js";
 
 test("a send over a user's send limit is retried after its wait", () => {
-  assert.equal(new ChatError("over", "send_limit_exceeded", 429, null, null, false, 30_000).retryable, true);
+  assert.equal(
+    new ChatError("over", "send_limit_exceeded", 429, null, null, false, 30_000).retryable,
+    true,
+  );
 });
 
 test("a send while the organization is at its monthly or test limit is not retried", () => {

@@ -22,6 +22,8 @@ let opens = 0;
 let refuseOpens = false;
 /** Answers each poll with every frame again once, as if the answer before was lost. */
 let repeatOnce = false;
+/** Polls the client gave up on before they were answered. */
+let abandonedPolls = 0;
 
 function answer(s: Session, res: ServerResponse) {
   s.waiting = null;
@@ -86,17 +88,22 @@ const api = useStandInApi(async (req, res) => {
   if (s.frames.length > 0) answer(s, res);
   else {
     s.waiting = res;
-    setTimeout(() => s.waiting === res && answer(s, res), 200);
+    res.on("close", () => {
+      if (!res.writableEnded) abandonedPolls++;
+    });
+    setTimeout(() => s.waiting === res && !res.destroyed && answer(s, res), 200);
   }
 });
 
 const realWebSocket = globalThis.WebSocket;
 /**
  * What stand-in sockets do: `closed` never open, `silent` open and then close without a
- * frame (a proxy that completes the upgrade and holds frames), `working` welcome a hello.
+ * frame (a proxy that completes the upgrade and holds frames), `working` welcome a hello,
+ * `hanging` neither open nor close (a network that drops the upgrade).
  */
-let sockets: "closed" | "silent" | "working" = "closed";
+let sockets: "closed" | "silent" | "working" | "hanging" = "closed";
 let socketsMade = 0;
+const hanging: StandInSocket[] = [];
 
 class StandInSocket {
   onopen: (() => void) | null = null;
@@ -104,8 +111,13 @@ class StandInSocket {
   onerror: (() => void) | null = null;
   onclose: ((ev: { code: number; reason: string }) => void) | null = null;
   readonly mode = sockets;
+  closed = false;
   constructor() {
     socketsMade++;
+    if (this.mode === "hanging") {
+      hanging.push(this);
+      return;
+    }
     setTimeout(() => {
       if (this.mode === "closed") this.onclose?.({ code: 1006, reason: "" });
       else this.onopen?.();
@@ -115,9 +127,13 @@ class StandInSocket {
   send(data: string) {
     const frame = JSON.parse(data);
     if (this.mode === "working" && frame.op === "hello")
-      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ op: "welcome", ref: "0", d: {} }) }), 0);
+      setTimeout(
+        () => this.onmessage?.({ data: JSON.stringify({ op: "welcome", ref: "0", d: {} }) }),
+        0,
+      );
   }
   close(code = 1000) {
+    this.closed = true;
     setTimeout(() => this.onclose?.({ code, reason: "" }), 0);
   }
 }
@@ -126,6 +142,8 @@ beforeEach(() => {
   sessions.clear();
   pushed.length = 0;
   opens = 0;
+  abandonedPolls = 0;
+  hanging.length = 0;
   sockets = "closed";
   socketsMade = 0;
   Object.assign(globalThis, { WebSocket: StandInSocket });
@@ -206,6 +224,34 @@ test("on long-polling, reconnectNow tries a socket and moves back once one opens
   } finally {
     await c.disconnect();
   }
+});
+
+test("disconnect() ends the poll in flight instead of leaving it open", async () => {
+  const c = client();
+  await assert.rejects(c.connect());
+  c.reconnectNow();
+  for (let i = 0; i < 100 && c.state !== "connected"; i++) await wait(10);
+  assert.equal(c.transport, "long_poll");
+  // Let the poll after the welcome reach the server and wait there.
+  for (let i = 0; i < 100 && ![...sessions.values()].some((s) => s.waiting); i++) await wait(5);
+  await c.disconnect();
+  // The stand-in answers a held poll after 200 ms; one still open would end only then.
+  for (let i = 0; i < 20 && abandonedPolls === 0; i++) await wait(5);
+  assert.equal(abandonedPolls, 1, "the held poll was cancelled at once");
+});
+
+test("disconnect() during a WebSocket probe closes the probe socket", async () => {
+  const c = client();
+  await assert.rejects(c.connect());
+  c.reconnectNow();
+  for (let i = 0; i < 100 && c.state !== "connected"; i++) await wait(10);
+  assert.equal(c.transport, "long_poll");
+  sockets = "hanging";
+  c.reconnectNow();
+  for (let i = 0; i < 100 && hanging.length === 0; i++) await wait(5);
+  await c.disconnect();
+  // Left alone, the probe would wait for its open timeout and keep the process awake.
+  assert.equal(hanging[0]?.closed, true);
 });
 
 test("a socket that opens but carries no welcome counts as failed", async () => {

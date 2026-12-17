@@ -199,9 +199,7 @@ const file = (
 ): Attachment => {
   const opener = { ...withheld.view.opened_by[0], ...entry };
   const [a] = toMessage(
-    wire([
-      { ...withheld, view: { ...withheld.view, ...view, opened_by: entry ? [opener] : [] } },
-    ]),
+    wire([{ ...withheld, view: { ...withheld.view, ...view, opened_by: entry ? [opener] : [] } }]),
   ).attachments;
   assert.ok(a);
   return a;

@@ -21,10 +21,12 @@ import {
   State,
 } from "./state.js";
 import {
+  type AgentStatus,
   type Conversation,
   cutQuoteText,
   isNewerCopy,
   isNewerQuote,
+  isStreaming,
   linksExpireAt,
   type Message,
   type MessageParent,
@@ -135,6 +137,12 @@ export interface ConversationSnapshot {
   target: JumpTarget | null;
   /** The other members typing now. */
   typing: readonly string[];
+  /**
+   * What the agent of each AI reply streaming here is doing, oldest reply first:
+   * thinking, using a tool, writing. A streaming reply's text so far shows in its message's
+   * `text`.
+   */
+  agents: readonly AgentStatus[];
 }
 
 const INITIAL: ConversationSnapshot = {
@@ -152,6 +160,7 @@ const INITIAL: ConversationSnapshot = {
   newerError: null,
   target: null,
   typing: [],
+  agents: [],
 };
 
 /** The handle methods the state reads, so tests can drive a stand-in. */
@@ -172,7 +181,13 @@ type StateHandle = Pick<
   | "status"
   | "renewLinks"
   | "quote"
->;
+  | "heldConversation"
+  | "streamed"
+  | "agentStatuses"
+> & {
+  onInternal?: ConversationHandle["onInternal"];
+  setStateObserved?: ConversationHandle["setStateObserved"];
+};
 
 /**
  * A conversation's snapshot for a UI. Read it with get() and subscribe(), from
@@ -252,6 +267,11 @@ export class ConversationState {
     string,
     { base: Message | LocalMessage; quote: MessageParent; shown: Message | LocalMessage }
   >();
+  /**
+   * Per streaming reply id, the copy last shown with its text so far, so a build with the
+   * same message and text gives the same object.
+   */
+  #streamed = new Map<string, { base: Message; text: string; shown: Message }>();
   /** The rows of the last snapshot by key, reused while their message and status hold. */
   #rows = new Map<string, MessageItem>();
   #typing: string[] = [];
@@ -300,6 +320,14 @@ export class ConversationState {
     return this.#state.get();
   }
 
+  /**
+   * @internal The handle learned receipts without an event, from a read of the
+   * conversation: the status of the messages up to them moves.
+   */
+  receiptsLearned() {
+    this.#state.changed();
+  }
+
   /** @internal The handle learned its user: the reactions still queued can show. */
   userKnown() {
     if (this.#reactions.size > 0) this.#state.changed();
@@ -307,13 +335,19 @@ export class ConversationState {
 
   subscribe(listener: () => void): () => void {
     const unsubscribe = this.#state.subscribe(listener);
-    if (this.#subscribers++ === 0) this.#scheduleRenewal();
+    if (this.#subscribers++ === 0) {
+      this.#scheduleRenewal();
+      this.#handle.setStateObserved?.(true);
+    }
     let subscribed = true;
     return () => {
       if (!subscribed) return;
       subscribed = false;
       unsubscribe();
-      if (--this.#subscribers === 0) this.#stopRenewal();
+      if (--this.#subscribers === 0) {
+        this.#stopRenewal();
+        this.#handle.setStateObserved?.(false);
+      }
     };
   }
 
@@ -562,10 +596,25 @@ export class ConversationState {
     return w.kind === "latest" || (seq >= w.low && seq <= w.high);
   }
 
-  /** Whether this seq is in the newest messages' block, while the list is away from it. */
+  /**
+   * Whether this seq is in the newest messages' block, while the list is away from it, and
+   * the window reaches that block: a window past the block's newest message has a hole
+   * below it, the messages in between never read.
+   */
   #inLatest(seq: number): boolean {
     const w = this.#place;
-    return w.kind === "window" && w.latestLow !== null && seq >= w.latestLow;
+    return w.kind === "window" && w.latestLow !== null && seq >= w.latestLow && this.#reaches(w);
+  }
+
+  /** Whether the window starts within the newest messages' block, or right after it. */
+  #reaches(w: Extract<Place, { kind: "window" }>): boolean {
+    if (w.latestLow === null) return false;
+    if (w.low <= w.latestLow) return true;
+    // Below the window, the list holds only the newest messages' block.
+    let high: number | undefined;
+    for (const m of this.#messages.values())
+      if (m.seq < w.low && (high === undefined || m.seq > high)) high = m.seq;
+    return high !== undefined && w.low <= high + 1;
   }
 
   /**
@@ -598,7 +647,13 @@ export class ConversationState {
   #joinLatest() {
     const from = this.#place;
     if (from.kind !== "window") return;
-    const below = from.latestLow !== null && from.latestLow < from.low;
+    let below = from.latestLow !== null && from.latestLow < from.low;
+    // A block the window jumped past is not the newest any more: messages after it were
+    // never read, so the list starts at the window, and whether older ones exist is its.
+    if (below && !this.#reaches(from)) {
+      this.#drop(from.low);
+      below = false;
+    }
     this.#place = { kind: "latest" };
     this.#set(
       below
@@ -648,6 +703,16 @@ export class ConversationState {
       if (mergeRead(this.#reactions, this.#reactionSeen, reactions, tick)) this.#state.changed();
       if (mergeRead(this.#deletes, this.#deleteSeen, deletes, tick)) this.#state.changed();
       if (mergeRead(this.#edits, this.#editSeen, edits, tick)) this.#state.changed();
+      // The conversation as the inbox holds it, the user's own queued reads applied, until
+      // the server's copy comes: offline it is all there is.
+      const inboxCopy =
+        this.#snapshot.conversation === null ? this.#handle.heldConversation() : null;
+      if (inboxCopy !== null)
+        // A `conversation.deleted` that came during the read stands: the copy may be older.
+        this.#set({
+          conversation: inboxCopy,
+          deleted: this.#snapshot.deleted || inboxCopy.state === "deleted",
+        });
       // What the device holds shows at once; the network adds to it.
       if (this.#messages.size > 0 || this.#local.size > 0) this.#showReady();
       // Both go out at once; the page shows even when the conversation's read fails.
@@ -686,6 +751,40 @@ export class ConversationState {
     this.#set({ hasOlder: first > 1 });
   }
 
+  /**
+   * Holds your writes of one kind in `writes` while the server has not answered them, from
+   * the handle's `pending`, `unsent` and `sent` events, ticking `seen` for each as
+   * #localSeen does for sends. `queued`, when given, runs before a pending write is held
+   * and returns what to do after.
+   */
+  #trackWrites<W extends { writeId: string }>(
+    writes: Map<string, W>,
+    seen: Map<string, number>,
+    on: {
+      pending: (fn: (w: W) => void) => void;
+      unsent: (fn: (w: W) => void) => void;
+      sent: (fn: (s: { writeId: string; message: Message }) => void) => void;
+    },
+    queued?: (w: W) => () => void,
+  ) {
+    on.pending((w) => {
+      const after = queued?.(w);
+      seen.set(w.writeId, ++this.#localTick);
+      writes.set(w.writeId, w);
+      this.#state.changed();
+      after?.();
+    });
+    on.unsent((w) => {
+      seen.set(w.writeId, ++this.#localTick);
+      if (writes.delete(w.writeId)) this.#state.changed();
+    });
+    on.sent(({ writeId, message }) => {
+      seen.set(writeId, ++this.#localTick);
+      this.#change(message);
+      if (writes.delete(writeId)) this.#state.changed();
+    });
+  }
+
   #oldest(): number | undefined {
     let low: number | undefined;
     for (const m of this.#messages.values()) if (low === undefined || m.seq < low) low = m.seq;
@@ -696,24 +795,43 @@ export class ConversationState {
     if (this.#listening) return;
     this.#listening = true;
     const h = this.#handle;
-    h.on("message.new", (m) => this.#put(m));
-    h.on("message.updated", (m) => this.#change(m));
-    h.on("message.deleted", (m) => this.#change(m));
-    h.on("reaction.added", (c) => this.#change(c.message));
-    h.on("reaction.removed", (c) => this.#change(c.message));
-    // A receipt moves the status of the messages up to it.
-    h.on("member.read", () => this.#state.changed());
-    h.on("member.delivered", () => this.#state.changed());
-    h.on("typing", (t) => {
+    const listen: ConversationHandle["on"] = (event, fn) =>
+      h.onInternal ? h.onInternal(event, fn) : h.on(event, fn);
+    listen("message.new", (m) => this.#put(m));
+    listen("message.updated", (m) => this.#change(m));
+    listen("message.deleted", (m) => this.#change(m));
+    listen("reaction.added", (c) => this.#change(c.message));
+    listen("reaction.removed", (c) => this.#change(c.message));
+    // A receipt moves the status of the messages up to it, and the reader's readSeq in
+    // `conversation`, where their seen mark sits: a read sends no conversation.updated.
+    listen("member.read", (r) => {
+      const c = this.#snapshot.conversation;
+      const behind = c?.members.some((m) => m.userId === r.userId && m.readSeq < r.seq);
+      if (c === null || behind !== true) {
+        this.#state.changed();
+        return;
+      }
+      const members = c.members.map((m) =>
+        m.userId === r.userId && m.readSeq < r.seq
+          ? { ...m, readSeq: r.seq, deliveredSeq: Math.max(m.deliveredSeq, r.seq) }
+          : m,
+      );
+      this.#set({ conversation: { ...c, members } });
+    });
+    listen("member.delivered", () => this.#state.changed());
+    // A streaming reply grew, or its agent's status changed: the build reads both.
+    listen("message.delta", () => this.#state.changed());
+    listen("agent.status", () => this.#state.changed());
+    listen("typing", (t) => {
       const others = this.#typing.filter((id) => id !== t.userId);
       this.#typing = t.state === "start" ? [...others, t.userId] : others;
       this.#state.changed();
     });
     // A quoted message changed: its replies show the new quote.
-    h.on("quote.updated", () => this.#state.changed());
-    h.on("conversation.updated", (c) => this.#set({ conversation: c }));
-    h.on("conversation.deleted", () => this.#set({ deleted: true }));
-    h.on("message.pending", (l) => {
+    listen("quote.updated", () => this.#state.changed());
+    listen("conversation.updated", (c) => this.#set({ conversation: c }));
+    listen("conversation.deleted", () => this.#set({ deleted: true }));
+    listen("message.pending", (l) => {
       // A new send shows at the end of the newest messages, so the list goes back to them.
       // A send already queued only changed its status (sending, retried, failed): the list
       // stays, and a jump still reading goes on.
@@ -722,12 +840,12 @@ export class ConversationState {
       this.#localSeen.set(l.clientMessageId, ++this.#localTick);
       this.#queue(l);
     });
-    h.on("message.unsent", (l) => {
+    listen("message.unsent", (l) => {
       this.#localSeen.set(l.clientMessageId, ++this.#localTick);
       this.#sentKeys.delete(l.clientMessageId);
       if (this.#local.delete(l.clientMessageId)) this.#state.changed();
     });
-    h.on("message.sent", ({ clientMessageId, message }) => {
+    listen("message.sent", ({ clientMessageId, message }) => {
       this.#localSeen.set(clientMessageId, ++this.#localTick);
       this.#stored.add(clientMessageId);
       // Only a send shown queued hands its key on to its stored message, and to one
@@ -741,64 +859,40 @@ export class ConversationState {
       // between the send leaving the queue and its message arriving.
       this.#put(message);
     });
-    // Your reactions show from the moment they are queued until the server answers.
-    h.on("reaction.pending", (r) => {
-      this.#reactionSeen.set(r.writeId, ++this.#localTick);
-      this.#reactions.set(r.writeId, r);
-      this.#state.changed();
+    // Your reactions, deletes and edits show from the moment they are queued until the
+    // server answers. On `sent`, the reply's message goes first, which the live event
+    // (reaction.added, message.deleted, message.updated) brings too: the write never
+    // leaves the message between it ending and its event arriving. One of a window the
+    // list left does not join it, as for the live event.
+    this.#trackWrites(this.#reactions, this.#reactionSeen, {
+      pending: (fn) => listen("reaction.pending", fn),
+      unsent: (fn) => listen("reaction.unsent", fn),
+      sent: (fn) => listen("reaction.sent", fn),
     });
-    h.on("reaction.unsent", (r) => {
-      this.#reactionSeen.set(r.writeId, ++this.#localTick);
-      if (this.#reactions.delete(r.writeId)) this.#state.changed();
+    this.#trackWrites(this.#deletes, this.#deleteSeen, {
+      pending: (fn) => listen("delete.pending", fn),
+      unsent: (fn) => listen("delete.unsent", fn),
+      sent: (fn) => listen("delete.sent", fn),
     });
-    h.on("reaction.sent", ({ writeId, message }) => {
-      this.#reactionSeen.set(writeId, ++this.#localTick);
-      // The reply's message first, which reaction.added brings too: the reaction never
-      // leaves the message between the write ending and its event arriving. One of a window
-      // the list left does not join it, as for reaction.added.
-      this.#change(message);
-      if (this.#reactions.delete(writeId)) this.#state.changed();
-    });
-    // Your deletes likewise show from the moment they are queued until the server answers.
-    h.on("delete.pending", (d) => {
-      this.#deleteSeen.set(d.writeId, ++this.#localTick);
-      this.#deletes.set(d.writeId, d);
-      this.#state.changed();
-    });
-    h.on("delete.unsent", (d) => {
-      this.#deleteSeen.set(d.writeId, ++this.#localTick);
-      if (this.#deletes.delete(d.writeId)) this.#state.changed();
-    });
-    h.on("delete.sent", ({ writeId, message }) => {
-      this.#deleteSeen.set(writeId, ++this.#localTick);
-      // The tombstone first, which message.deleted brings too: the message never shows
-      // again between the write ending and its event arriving.
-      this.#change(message);
-      if (this.#deletes.delete(writeId)) this.#state.changed();
-    });
-    // Your edits likewise show from the moment they are queued until the server answers.
-    h.on("edit.pending", (e) => {
-      // An edit new to the map may be a failed one retry() queued again in its place, ahead
-      // of edits queued since, also one refused before a restart or before this state
-      // started, which it never saw: the map takes the queue's order.
-      const again = !this.#edits.has(e.writeId) && this.#edits.size > 0;
-      this.#editSeen.set(e.writeId, ++this.#localTick);
-      this.#edits.set(e.writeId, e);
-      this.#state.changed();
-      if (again) void this.#reorderEdits();
-    });
-    h.on("edit.unsent", (e) => {
-      this.#editSeen.set(e.writeId, ++this.#localTick);
-      if (this.#edits.delete(e.writeId)) this.#state.changed();
-    });
-    h.on("edit.sent", ({ writeId, message }) => {
-      this.#editSeen.set(writeId, ++this.#localTick);
-      // The reply's message first, which message.updated brings too: the edit never leaves
-      // the message between the write ending and its event arriving.
-      this.#change(message);
-      if (this.#edits.delete(writeId)) this.#state.changed();
-    });
-    h.on("history.reset", () => {
+    this.#trackWrites(
+      this.#edits,
+      this.#editSeen,
+      {
+        pending: (fn) => listen("edit.pending", fn),
+        unsent: (fn) => listen("edit.unsent", fn),
+        sent: (fn) => listen("edit.sent", fn),
+      },
+      (e) => {
+        // An edit new to the map may be a failed one retry() queued again in its place,
+        // ahead of edits queued since, also one refused before a restart or before this
+        // state started, which it never saw: the map takes the queue's order.
+        const again = !this.#edits.has(e.writeId) && this.#edits.size > 0;
+        return () => {
+          if (again) void this.#reorderEdits();
+        };
+      },
+    );
+    listen("history.reset", () => {
       this.#epoch++;
       this.#messages.clear();
       this.#unrenewable.clear();
@@ -808,6 +902,7 @@ export class ConversationState {
       this.#tombstoned = new Map();
       this.#edited = new Map();
       this.#requoted = new Map();
+      this.#streamed = new Map();
       this.#snapshot = {
         ...INITIAL,
         status: loadTransition(this.#snapshot.status, "reset"),
@@ -1055,6 +1150,19 @@ export class ConversationState {
    * it once, a remove takes yours off. The server's answer replaces it, as the stored
    * message; a refusal takes the reaction away again. A deleted message shows none.
    */
+  /** `m` with its text so far while it is an AI reply still streaming. */
+  #withStream(
+    m: Message,
+    streamed: Map<string, { base: Message; text: string; shown: Message }>,
+  ): Message {
+    const text = isStreaming(m) ? this.#handle.streamed(m.id) : undefined;
+    if (text === undefined || text === m.text) return m;
+    const before = this.#streamed.get(m.id);
+    const shown = before?.base === m && before.text === text ? before.shown : { ...m, text };
+    streamed.set(m.id, { base: m, text, shown });
+    return shown;
+  }
+
   #withReactions(
     m: Message,
     overlaid: Map<string, { base: Message; sig: string; shown: Message }>,
@@ -1127,7 +1235,14 @@ export class ConversationState {
     const deleting = quote !== null && !quote.unavailable && quote.deletedAt === null;
     const d = deleting ? this.#deleteOf(id) : undefined;
     if (quote !== null && !quote.unavailable && d !== undefined)
-      quote = { ...quote, type: "text", text: null, attachments: [], deletedAt: d.createdAt };
+      quote = {
+        ...quote,
+        type: "text",
+        customType: null,
+        text: null,
+        attachments: [],
+        deletedAt: d.createdAt,
+      };
     if (quote === m.parent || quote === null) return m;
     const before = this.#requoted.get(key);
     if (
@@ -1165,6 +1280,7 @@ export class ConversationState {
       string,
       { base: Message | LocalMessage; quote: MessageParent; shown: Message | LocalMessage }
     >();
+    const streamed = new Map<string, { base: Message; text: string; shown: Message }>();
     const stored = [...this.#messages.values()]
       .filter((m) => this.#shows(m.seq))
       .sort((a, b) => a.seq - b.seq);
@@ -1226,7 +1342,12 @@ export class ConversationState {
       const shown = this.#withReactions(
         this.#withQuote(
           this.#withDelete(
-            this.#withEdits(message, `m:${message.id}`, this.#editsOf(message.id), edited),
+            this.#withEdits(
+              this.#withStream(message, streamed),
+              `m:${message.id}`,
+              this.#editsOf(message.id),
+              edited,
+            ),
             tombstoned,
           ),
           `m:${message.id}`,
@@ -1255,6 +1376,7 @@ export class ConversationState {
     this.#tombstoned = tombstoned;
     this.#edited = edited;
     this.#requoted = requoted;
+    this.#streamed = streamed;
     const prev = this.#rows;
     this.#rows = rows;
     const same = items.length === prev.size && items.every((row) => prev.get(row.key) === row);
@@ -1266,6 +1388,8 @@ export class ConversationState {
       ...this.#snapshot,
       messages: same ? this.#snapshot.messages : items,
       typing: sameTyping ? this.#snapshot.typing : this.#typing,
+      // A new array only when a status changed.
+      agents: this.#handle.agentStatuses(),
       target,
     };
     const changed = (Object.keys(next) as (keyof ConversationSnapshot)[]).some(

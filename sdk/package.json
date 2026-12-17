@@ -1,6 +1,6 @@
 {
   "name": "@pingspan/sdk",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "TypeScript SDK for PingSpan chat: the browser and app client, and the server client with webhook verification.",
   "keywords": [
     "pingspan",
@@ -22,6 +22,9 @@
     }
   },
   "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
   "homepage": "https://pingspan.dev/docs/sdks/typescript/server/",
   "repository": {
     "type": "git",

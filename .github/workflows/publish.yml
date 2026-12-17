@@ -38,7 +38,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if ! [[ "$TAG" =~ ^(sdk|react|react-native|nestjs|cli|mcp)-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          if ! [[ "$TAG" =~ ^(sdk|react|react-native|nestjs|cli|mcp|ai)-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::not a package release tag: '$TAG'"
             exit 1
           fi

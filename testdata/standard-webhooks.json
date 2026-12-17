@@ -1,0 +1,137 @@
+{
+  "description": "Standard Webhooks signing contract for the pre-send hook and webhooks, shared by Core and the SDK. The signature is v1,<base64 HMAC-SHA256 over \"<id>.<timestamp>.<body>\"> keyed with the base64-decoded part of signing_material (the whsec_ secret) after whsec_. The first case is the example from the Standard Webhooks specification; expected values were computed with Python's hmac module, not with our code. Verification cases set now (Unix seconds) and a 300 second tolerance. byte_verifications give the body as base64 bytes: the signature covers those bytes, and a verifier must check it before decoding them as strict UTF-8 JSON. signed_as_given is false where the signature was made over other bytes.",
+  "signing_material": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+  "tolerance_seconds": 300,
+  "signatures": [
+    {
+      "name": "specification example",
+      "id": "msg_p5jXN8AQM9LWM0D4loKWxJek",
+      "timestamp": 1614265330,
+      "body": "{\"test\": 2432232314}",
+      "signature": "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
+    },
+    {
+      "name": "non-ASCII body is signed as UTF-8 bytes",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v1,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM="
+    }
+  ],
+  "verifications": [
+    {
+      "name": "valid signature",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "now": 1795320010,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v1,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM=",
+      "valid": true
+    },
+    {
+      "name": "one of several signatures matches (key rotation)",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "now": 1795320010,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v1,4c5GE3zLPJnbTSZDz1Y9A6WHyGLg2H65LRRMKzwggg8= v1,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM=",
+      "valid": true
+    },
+    {
+      "name": "body changed after signing",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "now": 1795320010,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héLLO\"}}",
+      "signature": "v1,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM=",
+      "valid": false
+    },
+    {
+      "name": "id changed after signing",
+      "id": "evt_02",
+      "timestamp": 1795320000,
+      "now": 1795320010,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v1,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM=",
+      "valid": false
+    },
+    {
+      "name": "signed with another secret",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "now": 1795320010,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v1,4c5GE3zLPJnbTSZDz1Y9A6WHyGLg2H65LRRMKzwggg8=",
+      "valid": false
+    },
+    {
+      "name": "timestamp older than the tolerance",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "now": 1795320301,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v1,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM=",
+      "valid": false
+    },
+    {
+      "name": "timestamp further in the future than the tolerance",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "now": 1795319699,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v1,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM=",
+      "valid": false
+    },
+    {
+      "name": "unknown signature version",
+      "id": "evt_01",
+      "timestamp": 1795320000,
+      "now": 1795320010,
+      "body": "{\"type\":\"message.before_send\",\"data\":{\"text\":\"héllo\"}}",
+      "signature": "v2,6ZtZLA955rSJwRlTjwpeHkakTeNFqxgq+3nFZZ+qARM=",
+      "valid": false
+    }
+  ],
+  "byte_verifications": [
+    {
+      "name": "a UTF-8 body given as bytes",
+      "id": "msg_bytes1",
+      "timestamp": 1614265330,
+      "now": 1614265330,
+      "body_base64": "eyJ0ZXh0Ijoib2zDoSwg5LiW55WMIn0=",
+      "signature": "v1,ZSVVPZ0pO1AyOqV2TAJdWGhVdkmPpE1v47SLeVY6oRc=",
+      "signed_as_given": true,
+      "valid": true
+    },
+    {
+      "name": "bytes that are not UTF-8, signed as sent",
+      "id": "msg_bytes2",
+      "timestamp": 1614265330,
+      "now": 1614265330,
+      "body_base64": "eyJ0ZXh0Ijoi/yJ9",
+      "signature": "v1,IOxHLzcZXdVOj8nyerUmxY/RMYqxB+U2Tr2nWPZKO64=",
+      "signed_as_given": true,
+      "valid": false
+    },
+    {
+      "name": "bytes changed to others that decode to the same replacement text",
+      "id": "msg_bytes3",
+      "timestamp": 1614265330,
+      "now": 1614265330,
+      "body_base64": "eyJ0ZXh0Ijoi/iJ9",
+      "signature": "v1,cC3T9FE2YPrDdTsjGZ/0hoULpeApSEMpoR3dm4jrNAA=",
+      "signed_as_given": false,
+      "valid": false
+    },
+    {
+      "name": "a byte order mark before the JSON, signed as sent",
+      "id": "msg_bytes4",
+      "timestamp": 1614265330,
+      "now": 1614265330,
+      "body_base64": "77u/eyJ0ZXh0IjoiaGkifQ==",
+      "signature": "v1,lGSFjXcJtQ29IhKPJCMDcFV2XHsbIzm25JM8HK/+hCs=",
+      "signed_as_given": true,
+      "valid": false
+    }
+  ]
+}

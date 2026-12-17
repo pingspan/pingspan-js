@@ -37,6 +37,7 @@ const sent: Message = {
   deletedAt: null,
   reactions: [],
   linkPreview: null,
+  stream: null,
 };
 const ok: Dispatched = { ok: true, result: sent };
 const refused: Dispatched = {
@@ -79,7 +80,7 @@ function offlineQueue(store: MemoryStore) {
     store,
     connected: () => false,
     dispatch: async () => ok,
-    backoff: async () => undefined,
+    backoffMs: () => 0,
     changed: () => undefined,
     reportStoreError: (e: unknown) => assert.fail(String(e)),
   });
@@ -97,7 +98,7 @@ function queueOn(store: MemoryStore, answers: Dispatched[]) {
       if (answers.length === 0) up = false;
       return next ?? ok;
     },
-    backoff: async () => undefined,
+    backoffMs: () => 0,
     changed: (_w: QueuedWrite, o: Outcome) => outcomes.push(o.kind),
     reportStoreError: (e: unknown) => assert.fail(String(e)),
   });
@@ -117,6 +118,85 @@ test("sending goes back to queued on a deferral, and is sent again", async () =>
   const store = new MemoryStore();
   const { q, outcomes } = queueOn(store, [answeredLater, ok]);
   await q.add(send("s1"));
+  await until(() => outcomes.at(-1) === "succeeded");
+  assert.deepEqual(outcomes, ["queued", "sending", "deferred", "sending", "succeeded"]);
+});
+
+test("a deferral's backoff ends when the socket closes, so the next connect sends at once", async () => {
+  // Caught in CI: interrupt() did not end a backoff, so after a disconnect the queue
+  // slept on, holding the process, and the next connect's drain found it still draining.
+  let up = true;
+  const answers: Dispatched[] = [{ ...answeredLater, retryAfterMs: null }, ok];
+  const outcomes: string[] = [];
+  const q = new WriteQueue({
+    store: new MemoryStore(),
+    connected: () => up,
+    dispatch: async () => answers.shift() ?? ok,
+    backoffMs: () => 60_000,
+    changed: (_w: QueuedWrite, o: Outcome) => outcomes.push(o.kind),
+    reportStoreError: (e: unknown) => assert.fail(String(e)),
+  });
+  await q.add(send("s1"));
+  await until(() => outcomes.at(-1) === "deferred");
+  up = false;
+  q.interrupt();
+  await new Promise((r) => setTimeout(r, 10));
+  up = true;
+  await q.drain();
+  assert.deepEqual(outcomes, ["queued", "sending", "deferred", "sending", "succeeded"]);
+});
+
+test("a socket that closes and comes back during an attempt sends again at once, not after a backoff", async () => {
+  // The new socket's drain() finds the queue still draining, so the loop sending on the
+  // old one must not wait out a backoff after that attempt is deferred.
+  let answer: (d: Dispatched) => void = () => undefined;
+  const outcomes: string[] = [];
+  let dispatches = 0;
+  const q = new WriteQueue({
+    store: new MemoryStore(),
+    connected: () => true,
+    dispatch: () => {
+      dispatches++;
+      return dispatches === 1 ? new Promise<Dispatched>((r) => (answer = r)) : Promise.resolve(ok);
+    },
+    backoffMs: () => 60_000,
+    changed: (_w: QueuedWrite, o: Outcome) => outcomes.push(o.kind),
+    reportStoreError: (e: unknown) => assert.fail(String(e)),
+  });
+  await q.add(send("s1"));
+  await until(() => dispatches === 1);
+  q.interrupt();
+  await q.drain();
+  answer({ ...answeredLater, retryAfterMs: null });
+  await until(() => outcomes.at(-1) === "succeeded");
+  assert.deepEqual(outcomes, ["queued", "sending", "deferred", "sending", "succeeded"]);
+});
+
+test("a wait the server asked for outlasts a socket close; only disconnect ends it", async () => {
+  // Replay follows the server's retry_after, so a close and a new connection
+  // do not send the deferred write again before the server's wait is over.
+  const answers: Dispatched[] = [{ ...answeredLater, retryAfterMs: 60_000 }, ok];
+  const outcomes: string[] = [];
+  let dispatches = 0;
+  const q = new WriteQueue({
+    store: new MemoryStore(),
+    connected: () => true,
+    dispatch: async () => {
+      dispatches++;
+      return answers.shift() ?? ok;
+    },
+    backoffMs: () => 0,
+    changed: (_w: QueuedWrite, o: Outcome) => outcomes.push(o.kind),
+    reportStoreError: (e: unknown) => assert.fail(String(e)),
+  });
+  await q.add(send("s1"));
+  await until(() => outcomes.at(-1) === "deferred");
+  q.socketClosed();
+  await q.drain();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dispatches, 1);
+  q.interrupt();
+  await q.drain();
   await until(() => outcomes.at(-1) === "succeeded");
   assert.deepEqual(outcomes, ["queued", "sending", "deferred", "sending", "succeeded"]);
 });
@@ -225,6 +305,18 @@ function membership(id: string, update: MembershipUpdate, conversationId = "c1")
   return { kind: "membership", id, conversationId, state: "queued", error: null, update };
 }
 
+function readAll(id: string): QueuedWrite {
+  return {
+    kind: "readAll",
+    id,
+    conversationId: "",
+    state: "queued",
+    error: null,
+    upTo: {},
+    idempotencyKey: `k-${id}`,
+  };
+}
+
 function decision(id: string): QueuedWrite {
   return { kind: "decline", id, conversationId: "c1", state: "queued", error: null };
 }
@@ -259,6 +351,19 @@ test("a membership change never merges across a send queued after the earlier on
   );
 });
 
+test("a hide and an unhide never merge across a read of every conversation, which skips a hidden one", async () => {
+  const store = new MemoryStore();
+  const q = offlineQueue(store);
+  await q.add(membership("a", { hidden: true, seenSeq: null }));
+  await q.add(readAll("r"));
+  await q.add(membership("b", { hidden: false }));
+  await q.add(readAll("r2"));
+  assert.deepEqual(
+    (await q.list()).map((w) => w.id),
+    ["a", "r", "b", "r2"],
+  );
+});
+
 // Each shows in the app from the queue as already applied, so a refusal takes it away.
 for (const [name, shown] of [
   ["reaction", reaction],
@@ -267,6 +372,7 @@ for (const [name, shown] of [
   ["unread", unread],
   ["membership change", (id: string) => membership(id, { hidden: true })],
   ["accept", (id: string) => ({ ...decision(id), kind: "accept" as const })],
+  ["read of every conversation", readAll],
 ] as const) {
   test(`a refused ${name} leaves the queue at once, as the app showed it from there`, async () => {
     const store = new MemoryStore();
@@ -404,7 +510,11 @@ test("a new queue reads nothing from the store until a call needs it", async () 
 // Each entry point reads the saved queue first, once, and acts on what it holds.
 const entryPoints: [string, (q: WriteQueue) => Promise<unknown>, (r: unknown) => void][] = [
   ["list", (q) => q.list(), (r) => assert.equal((r as QueuedWrite[]).length, 1)],
-  ["add", (q) => q.add(send("s1")), (r) => assert.equal((r as { action: string }).action, "joined")],
+  [
+    "add",
+    (q) => q.add(send("s1")),
+    (r) => assert.equal((r as { action: string }).action, "joined"),
+  ],
   ["retry", (q) => q.retry("s1"), (r) => assert.equal(r, true)],
   ["discard", (q) => q.discard("s1"), (r) => assert.equal(r, true)],
   ["drain", (q) => q.drain(), () => undefined],
@@ -455,7 +565,7 @@ function refusingQueue(store: MemoryStore, onRefused: (q: WriteQueue, id: string
       up = false;
       return refused;
     },
-    backoff: async () => undefined,
+    backoffMs: () => 0,
     changed: (w: QueuedWrite, o: Outcome) => {
       outcomes.push(o.kind);
       if (o.kind === "refused") onRefused(q, w.id);
@@ -491,4 +601,239 @@ test("a refused reaction its write.failed listener discards leaves the queue onc
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(outcomes.filter((o) => o === "discarded" || o === "dropped").length, 1);
   assert.deepEqual(await q.list(), []);
+});
+
+test("a send killed while its files upload is not held at restart, and can be discarded", async () => {
+  const store = new MemoryStore();
+  let uploaded = () => {};
+  const q: WriteQueue = new WriteQueue({
+    store,
+    connected: () => true,
+    // As the client does: uploads the files, says the send goes on the wire, sends it.
+    dispatch: async (w) => {
+      await new Promise<void>((r) => {
+        uploaded = r;
+      });
+      await q.onWire(w.id);
+      return new Promise<Dispatched>(() => undefined); // never answered
+    },
+    backoff: async () => undefined,
+    changed: () => undefined,
+    reportStoreError: (e: unknown) => assert.fail(String(e)),
+  });
+  await q.add({ ...send("s1"), attachments: [{ file: { uri: "file:///a.jpg" } }] });
+  const saved = async () => (await store.writes())[0];
+  await until(async () => (await saved())?.state === "sending");
+  // Killed now, while the files upload: the next start finds a send the server never saw.
+  const atRestart = new MemoryStore();
+  await atRestart.saveWrite((await saved()) as QueuedWrite);
+  const restarted = offlineQueue(atRestart);
+  assert.equal((await restarted.list())[0]?.dispatched, false);
+  assert.equal(await restarted.discard("s1"), true);
+  // Once its frame goes, the server may hold it.
+  uploaded();
+  await until(async () => (await saved())?.dispatched === true);
+});
+
+test("the memory store keeps the conversation it just saved, even when every other one has writes queued", async () => {
+  const store = new MemoryStore({ conversations: 1 });
+  await store.saveWrite(send("s1")); // c1 has a write queued
+  await store.saveMessages([sent]);
+  await store.saveMessages([{ ...sent, id: "m2", conversationId: "c2" }]);
+  assert.equal((await store.messages("c2", 10)).length, 1, "c2 was dropped as it was saved");
+  assert.equal((await store.messages("c1", 10)).length, 1);
+});
+
+test("list() gives copies: changing one leaves the queue as it is", async () => {
+  const q = offlineQueue(new MemoryStore());
+  await q.add(send("s1"));
+  const [listed] = await q.list();
+  if (listed === undefined) return assert.fail("not listed");
+  listed.state = "failed";
+  assert.equal((await q.list())[0]?.state, "queued");
+});
+
+test("retry and discard from a conversation leave another conversation's writes alone", async () => {
+  const store = new MemoryStore();
+  const { q } = queueOn(store, [refused]);
+  await q.add(send("s1"));
+  await until(async () => (await q.list())[0]?.state === "failed");
+  assert.equal(await q.retry("s1", { conversationId: "c2", afterSeq: null }), false);
+  assert.equal(await q.discard("s1", "c2"), false);
+  assert.equal((await q.list())[0]?.state, "failed");
+  assert.equal(await q.discard("s1", "c1"), true);
+});
+
+const editOf = (
+  id: string,
+  target: { messageId: string } | { clientMessageId: string },
+  text: string,
+): QueuedWrite =>
+  ({
+    kind: "edit",
+    id,
+    conversationId: "c1",
+    state: "queued",
+    error: null,
+    target,
+    edit: { text },
+    version: "messageId" in target ? 1 : null,
+    idempotencyKey: `k-${id}`,
+    base: "messageId" in target ? { text: "hi", metadata: {} } : null,
+  }) as QueuedWrite;
+
+const reactionOf = (id: string, added: boolean): QueuedWrite => ({
+  kind: "reaction",
+  id,
+  conversationId: "c1",
+  state: "queued",
+  error: null,
+  target: { messageId: "m1" },
+  reaction: "heart",
+  added,
+});
+
+/**
+ * A queue that dispatches while `up.value`, recording each write it sends and each outcome
+ * (as "<id> <kind>"), and answering with `answer`.
+ */
+function recording(
+  store: MemoryStore,
+  answer: (w: QueuedWrite) => Dispatched | Promise<Dispatched> = () => ok,
+) {
+  const sentWrites: QueuedWrite[] = [];
+  const outcomes: string[] = [];
+  const up = { value: false };
+  const q = new WriteQueue({
+    store,
+    connected: () => up.value,
+    dispatch: async (w) => {
+      sentWrites.push(w);
+      return answer(w);
+    },
+    backoff: async () => undefined,
+    changed: (w: QueuedWrite, o: Outcome) => outcomes.push(`${w.id} ${o.kind}`),
+    reportStoreError: (e: unknown) => assert.fail(String(e)),
+  });
+  return { q, sentWrites, outcomes, up };
+}
+
+test("offline, an edit rewrites its send, a delete takes the send and its writes, a reaction undone cancels", async () => {
+  const { q } = recording(new MemoryStore());
+  await q.add(send("s1"));
+  assert.equal((await q.add(editOf("e1", { clientMessageId: "s1" }, "fixed"))).action, "merged");
+  const [rewritten] = await q.list();
+  assert.equal(rewritten?.kind === "send" && rewritten.text, "fixed");
+
+  await q.add(reactionOf("r1", true));
+  assert.equal((await q.add(reactionOf("r2", false))).action, "cancel");
+  assert.deepEqual(
+    (await q.list()).map((w) => w.id),
+    ["s1"],
+  );
+
+  await q.add({ ...reactionOf("r3", true), target: { clientMessageId: "s1" } } as QueuedWrite);
+  const deleted = await q.add({
+    kind: "delete",
+    id: "d1",
+    conversationId: "c1",
+    state: "queued",
+    error: null,
+    target: { clientMessageId: "s1" },
+  });
+  assert.equal(deleted.action, "cancel");
+  assert.deepEqual(await q.list(), []);
+});
+
+test("a write about a refused send fails without going out", async () => {
+  const { q, sentWrites, outcomes, up } = recording(new MemoryStore(), (w) =>
+    w.kind === "send" ? refused : ok,
+  );
+  up.value = true;
+  await q.add(send("s1"));
+  await until(async () => (await q.list())[0]?.state === "failed");
+  await q.add({ ...reactionOf("r1", true), target: { clientMessageId: "s1" } } as QueuedWrite);
+  await until(async () => (await q.list()).every((w) => w.id !== "r1"));
+  assert.ok(outcomes.includes("r1 refused"), `the reaction left without failing: ${outcomes}`);
+  assert.deepEqual(
+    sentWrites.map((w) => w.id),
+    ["s1"],
+  );
+});
+
+test("writes about a send go to the message its reply stored, and a second edit on the first's version", async () => {
+  const store = new MemoryStore();
+  let version = 1;
+  let answerSend = () => {};
+  const sendAnswered = new Promise<void>((r) => (answerSend = r));
+  const { q, sentWrites, up } = recording(store, async (w) => {
+    if (w.kind === "send") {
+      await sendAnswered;
+      return ok;
+    }
+    version++;
+    return {
+      ok: true,
+      result: { ...sent, version, text: w.kind === "edit" ? (w.edit.text ?? null) : sent.text },
+    };
+  });
+  await q.add(send("s1"));
+  await q.add(editOf("e1", { clientMessageId: "s1" }, "one")); // merged into the send
+  // The send goes out; the edits made before its reply name it by its client_message_id.
+  up.value = true;
+  void q.drain();
+  await until(() => sentWrites.length === 1);
+  await q.add(editOf("e2", { clientMessageId: "s1" }, "two"));
+  await q.add(editOf("e3", { clientMessageId: "s1" }, "three"));
+  answerSend();
+  await until(async () => (await q.list()).length === 0);
+  const edits = sentWrites.filter((w) => w.kind === "edit");
+  assert.deepEqual(
+    edits.map((w) => (w.kind === "edit" ? [w.target, w.version] : null)),
+    [
+      [{ messageId: "m1" }, 1],
+      [{ messageId: "m1" }, 2],
+    ],
+    "each edit names the stored message, on the version the reply before it gave",
+  );
+});
+
+test("an edit that would empty a custom send's metadata waits for the send, unmerged", async () => {
+  const store = new MemoryStore();
+  const q = offlineQueue(store);
+  const card: QueuedWrite = {
+    ...send("s1"),
+    text: null,
+    customType: "location",
+    metadata: { lat: 1 },
+  };
+  await q.add(card);
+  const edit = (id: string, metadata: Record<string, unknown>): QueuedWrite => ({
+    kind: "edit",
+    id,
+    conversationId: "c1",
+    state: "queued",
+    error: null,
+    target: { clientMessageId: "s1" },
+    edit: { metadata },
+    version: null,
+    idempotencyKey: `k-${id}`,
+    base: null,
+  });
+  await q.add(edit("e1", {}));
+  assert.deepEqual(
+    (await q.list()).map((w) => [w.id, w.kind === "send" ? w.metadata : w.kind]),
+    [
+      ["s1", { lat: 1 }],
+      ["e1", "edit"],
+    ],
+  );
+  await q.add(edit("e2", { lat: 2 }));
+  assert.deepEqual(
+    (await q.list()).map((w) => [w.id, w.kind === "send" ? w.metadata : w.kind]),
+    [
+      ["s1", { lat: 2 }],
+      ["e1", "edit"],
+    ],
+  );
 });

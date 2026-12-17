@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.10.0 (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sdk:** stream AI replies into handle.state on devices
+* **api:** send custom messages with their content in metadata
+
+### Features
+
+* **api:** add user kind for agent users
+* **api:** keep message versions on the Pro plan and up
+* **api:** list streaming replies and count an agent's replies
+* **api:** send custom messages with their content in metadata
+* **api:** start, stream, finish and stop agent replies over REST
+* **core:** keep a deleted message's files for reports
+* **core:** mark every conversation read in one request
+* **core:** report a deleted message from its kept versions
+* **core:** send attachment.held when a kept media file's end changes
+* **core:** store and render a message's custom type
+* **core:** sync and stop agent replies over the socket
+* **sdk:** add the conversation composer with drafts kept in the store
+* **sdk:** add toConversationView for conversation list rows
+* **sdk:** free conversation handles with release() and retain()
+* **sdk:** group messages, the new messages line and seen marks
+* **sdk:** mark every conversation read from the device, shown at once
+* **sdk:** stream AI replies from the server with chat.ai.reply
+* **sdk:** stream AI replies into handle.state on devices
+* **ui:** show photos and view-once files full screen in the chat thread
+* **ui:** show who is typing and streaming AI replies in the chat thread
+
+
+### Bug Fixes
+
+* **api:** create a user only when the id is free with If-None-Match
+* **sdk:** end a deferred write's backoff when the socket closes
+* **sdk:** find half-open sockets and make connect() idempotent
+* **sdk:** harden the server SDK, webhook verification and HTTP retries
+* **sdk:** keep a throwing listener from stopping the client
+* **sdk:** stop timers and requests on disconnect and sign-out
+* **sdk:** sync engine, inbox and write queue audit findings
+
+
+### Performance Improvements
+
+* **sdk:** batch bulk inbox mark updates and skip no-op notifications
+* **sdk:** batch page persistence inside ConversationHandle sync loops
+* **sdk:** catch up on-screen conversations first after a reconnect
+* **sdk:** coalesce followPresence on #state and precompute sort keys
+
 ## 0.9.0 (2026-12-15)
 
 

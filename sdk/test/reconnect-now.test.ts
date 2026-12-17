@@ -1,24 +1,37 @@
 // reconnectNow() against a socket that never opens: the reconnect loop's backoff is cut
 // short, and a client that was disconnected does not reopen.
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { ChatClient } from "../dist/esm/client.js";
 import { MemoryStore } from "../dist/esm/store.js";
+import { backoffsAtTheirCap, wait } from "./stand-in-world.ts";
 import { useUnreachableSocket } from "./unreachable-socket.ts";
 
 const socket = useUnreachableSocket();
-const realRandom = Math.random;
+// Every backoff step waits its full cap, so only reconnectNow() ends one early.
+backoffsAtTheirCap();
 
-beforeEach(() => {
-  // Every backoff step waits its full cap, so only reconnectNow() ends one early.
-  Math.random = () => 1;
-});
+/**
+ * Moves mocked time on by `ms` in 5 ms steps, letting the promises each step settles run
+ * before the next (setImmediate is left real).
+ */
+async function advance(t: TestContext, ms: number) {
+  for (let left = ms; left > 0; left -= 5) {
+    t.mock.timers.tick(Math.min(5, left));
+    await new Promise((r) => setImmediate(r));
+  }
+}
 
-afterEach(() => {
-  Math.random = realRandom;
-});
-
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Moves mocked time on in 5 ms steps until `p` settles, then rejects as it did. */
+async function settled(t: TestContext, p: Promise<unknown>) {
+  let done = false;
+  p.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  for (let i = 0; i < 200 && !done; i++) await advance(t, 5);
+  return p;
+}
 
 /** Resolves once `done` holds, or fails after about `ms`, well within a backoff step. */
 async function until(done: () => boolean, what: string, ms = 200) {
@@ -36,28 +49,31 @@ test("reconnectNow ends the backoff and tries again at once", async () => {
   await client.disconnect();
 });
 
-test("reconnectNow ends a newer loop's backoff after an older loop's wait ran out", async () => {
+test("reconnectNow ends a newer loop's backoff after an older loop's wait ran out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const client = new ChatClient({ token: "t" });
-  await assert.rejects(client.connect());
+  await assert.rejects(settled(t, client.connect()));
   // A second connect() fails too and starts a newer loop, waiting 1 s, while the first
   // loop's 500 ms wait is still running.
-  await assert.rejects(client.connect());
+  await assert.rejects(settled(t, client.connect()));
   try {
-    await wait(600);
+    await advance(t, 600);
     assert.equal(socket.opened, 2, "both loops are still waiting");
     client.reconnectNow();
-    await until(() => socket.opened === 3, "reconnectNow cut the newer loop's backoff short");
+    await advance(t, 5);
+    assert.equal(socket.opened, 3, "reconnectNow cut the newer loop's backoff short");
   } finally {
     await client.disconnect();
   }
 });
 
-test("reconnectNow does nothing once the client is disconnected", async () => {
+test("reconnectNow does nothing once the client is disconnected", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const client = new ChatClient({ token: "t" });
-  await assert.rejects(client.connect());
+  await assert.rejects(settled(t, client.connect()));
   await client.disconnect();
   client.reconnectNow();
-  await wait(700);
+  await advance(t, 31_000); // past the longest backoff step
   assert.equal(socket.opened, 1);
 });
 

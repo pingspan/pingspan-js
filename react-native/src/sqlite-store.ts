@@ -18,6 +18,7 @@ import { type DB, open, type Scalar, type Transaction } from "@op-engineering/op
 import {
   activityMicros,
   type ChatStore,
+  type Draft,
   type InboxChange,
   type Message,
   type QueuedWrite,
@@ -648,6 +649,31 @@ export class SQLiteStore implements ChatStore {
          ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
         [JSON.stringify(counts)],
       );
+    });
+  }
+
+  /** A conversation's composer draft, a JSON row of meta under `draft:` and its id. */
+  async draft(conversationId: string): Promise<Draft | null> {
+    let rows: Row[] = [];
+    await this.#tx(async (tx) => {
+      ({ rows } = await tx.execute(`SELECT value AS body FROM meta WHERE key = ?`, [
+        `draft:${conversationId}`,
+      ]));
+    });
+    const row = rows[0];
+    return row ? parse<Draft>(row) : null;
+  }
+
+  async saveDraft(conversationId: string, draft: Draft | null): Promise<void> {
+    await this.#tx(async (tx) => {
+      if (draft === null)
+        await tx.execute("DELETE FROM meta WHERE key = ?", [`draft:${conversationId}`]);
+      else
+        await tx.execute(
+          `INSERT INTO meta (key, value) VALUES (?, ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+          [`draft:${conversationId}`, JSON.stringify(draft)],
+        );
     });
   }
 

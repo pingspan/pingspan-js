@@ -24,6 +24,7 @@ export function foldEdits(
 export const tombstoneOf = (m: Message, at: string): Message => ({
   ...m,
   type: "text",
+  customType: null,
   text: null,
   attachments: [],
   parent: null,

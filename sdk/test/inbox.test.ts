@@ -2,22 +2,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Inbox } from "../dist/esm/inbox.js";
-import { wireConversation } from "./wire-conversation.ts";
+import { standInClient, wireConversation } from "./wire-conversation.ts";
 
 function flakyInbox() {
   let fail = true;
   let calls = 0;
-  const inbox = new Inbox({
-    rest: async () => {
+  const inbox = new Inbox(
+    standInClient(async () => {
       calls++;
       if (fail) throw new Error("offline");
       return { data: [], has_more: false, inbox_seq: 1, epoch: "e1" };
-    },
-    state: "connected",
-    connection: 1,
-    ack: () => {},
-    presence: { receive: () => {} },
-  } as never);
+    }) as never,
+  );
   return {
     inbox,
     get calls() {
@@ -75,13 +71,15 @@ test("message requests waiting for the user are listed apart from the inbox", as
     inbox_seq: i + 1,
     last_activity_at: `2026-12-09T12:00:0${i}Z`,
   }));
-  const inbox = new Inbox({
-    rest: async () => ({ data, has_more: false, inbox_seq: 3, epoch: "e1", reset: false }),
-    state: "connected",
-    connection: 1,
-    ack: () => {},
-    presence: { receive: () => {} },
-  } as never);
+  const inbox = new Inbox(
+    standInClient(async () => ({
+      data,
+      has_more: false,
+      inbox_seq: 3,
+      epoch: "e1",
+      reset: false,
+    })) as never,
+  );
   await inbox.start();
 
   const ids = (list: readonly { conversation: { id: string } }[]) =>

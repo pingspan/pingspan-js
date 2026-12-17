@@ -78,6 +78,8 @@ export class LinkPreviews {
   readonly #lookUp: (url: string) => Promise<LinkPreview | null>;
   readonly #entries = new Map<string, Entry>();
   readonly #state: State<ReadonlyMap<string, LinkPreviewLookup>>;
+  /** Set by stop(): no lookup starts from then on. */
+  #stopped = false;
 
   /** @internal */
   constructor(lookUp: (url: string) => Promise<LinkPreview | null>) {
@@ -98,6 +100,8 @@ export class LinkPreviews {
    * that stops following it; a link no one follows before its lookup starts is dropped.
    */
   follow(url: string): () => void {
+    // Signed out: a composer still on screen looks nothing up with the old user's token.
+    if (this.#stopped) return () => undefined;
     let entry = this.#entries.get(url);
     if (entry === undefined) {
       lookupTransition("none", "follow");
@@ -115,11 +119,29 @@ export class LinkPreviews {
       if (done) return;
       done = true;
       followed.followers--;
-      if (followed.followers === 0 && followed.lookup.status === "waiting") {
+      // stop() may have dropped it already: the link's entry may be another one by now.
+      if (
+        followed.followers === 0 &&
+        followed.lookup.status === "waiting" &&
+        this.#entries.get(url) === followed
+      ) {
         clearTimeout(followed.timer);
         this.#drop(url, followed);
       }
     };
+  }
+
+  /**
+   * @internal The user signed out: a lookup not yet started never starts, so no request
+   * goes out with their token after the sign-out.
+   */
+  stop() {
+    this.#stopped = true;
+    for (const [url, entry] of this.#entries)
+      if (entry.lookup.status === "waiting") {
+        clearTimeout(entry.timer);
+        this.#drop(url, entry);
+      }
   }
 
   /**

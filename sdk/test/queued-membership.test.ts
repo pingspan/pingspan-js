@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ChatClient } from "../dist/esm/client.js";
 import { ChatError } from "../dist/esm/errors.js";
-import { Inbox } from "../dist/esm/inbox.js";
 import type { Member } from "../dist/esm/types.js";
 import type { QueuedWrite } from "../dist/esm/write-queue.js";
 import { useRecordingApi } from "./stand-in-api.ts";
@@ -47,7 +46,8 @@ const write = (id: string, w: object) =>
   ({ id, conversationId: "cnv_a", state: "queued", error: null, ...w }) as QueuedWrite & {
     kind: "membership" | "accept" | "decline";
   };
-const mute = (id: string) => write(id, { kind: "membership", update: { mutedUntil: "2099-01-01T00:00:00Z" } });
+const mute = (id: string) =>
+  write(id, { kind: "membership", update: { mutedUntil: "2099-01-01T00:00:00Z" } });
 const none = { messages: 0, conversations: 0, mentions: 0 };
 
 test("a queued mute shows the conversation muted and leaves it out of the totals; a refusal undoes it", async () => {

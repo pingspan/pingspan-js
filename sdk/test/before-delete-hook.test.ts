@@ -66,7 +66,9 @@ test("a request signed with another secret is 401 and decide never runs", async 
     called = true;
     return { action: "allow" };
   });
-  const res = await handle(signed(body(userDelete), Buffer.from("another-secret-of-thirty-two-byt")));
+  const res = await handle(
+    signed(body(userDelete), Buffer.from("another-secret-of-thirty-two-byt")),
+  );
   assert.equal(res.status, 401);
   assert.equal(called, false);
 });
@@ -132,9 +134,11 @@ test("an actor type this SDK version does not know is unknown, never system", ()
 
 test("a reject whose reason PingSpan cannot read still reaches it as a reject", async () => {
   const answer = async (reason: string) =>
-    (await beforeDeleteHandler(secret, () => ({ action: "reject", reason }))(
-      signed(body(userDelete)),
-    )).json();
+    (
+      await beforeDeleteHandler(secret, () => ({ action: "reject", reason }))(
+        signed(body(userDelete)),
+      )
+    ).json();
   // An empty reason or one over 256 code points would not match BeforeDeleteDecision, and
   // an open fail mode would then let the refused delete go ahead.
   assert.deepEqual(await answer(""), { action: "reject" });

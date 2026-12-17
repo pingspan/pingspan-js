@@ -4,6 +4,7 @@
 import { ChatError } from "./errors.js";
 import type { components } from "./gen/openapi.js";
 import { type HttpOptions, request } from "./http.js";
+import { notify } from "./listeners.js";
 
 type S = components["schemas"];
 
@@ -188,6 +189,8 @@ export class LongPollSocket implements SocketLike {
   #holdMs = 20_000;
   #position = 0;
   #closed = false;
+  // Ends the poll in flight, and its retries, when the socket closes.
+  readonly #stop = new AbortController();
   readonly #outbox: Outbox = { frames: [], sending: false };
 
   /** `failed`, when given, hears that the session did not open. */
@@ -218,7 +221,7 @@ export class LongPollSocket implements SocketLike {
     }
     this.#id = session.session_id;
     this.#holdMs = session.hold_ms;
-    this.onopen?.();
+    dispatch(this.onopen);
     void this.#flush();
     void this.#poll();
   }
@@ -233,7 +236,7 @@ export class LongPollSocket implements SocketLike {
           "GET",
           `/${encodeURIComponent(this.#id)}?after=${this.#position}`,
           undefined,
-          { minTimeoutMs: this.#holdMs + 10_000 },
+          { minTimeoutMs: this.#holdMs + 10_000, signal: this.#stop.signal },
         ));
       } catch (e) {
         this.#end(closeFor(e));
@@ -245,7 +248,7 @@ export class LongPollSocket implements SocketLike {
         if (this.#closed) return;
         if (first + i + 1 <= this.#position) continue;
         this.#position = first + i + 1;
-        this.onmessage?.({ data: JSON.stringify(frame) });
+        dispatch(this.onmessage, { data: JSON.stringify(frame) });
       }
       if (answer.close) {
         this.#end(answer.close);
@@ -302,9 +305,10 @@ export class LongPollSocket implements SocketLike {
   close(code = 1000): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#stop.abort();
     if (this.#id !== null) this.#delete(this.#id);
     // As a WebSocket's close, heard after the call returns.
-    setTimeout(() => this.onclose?.({ code, reason: "" }), 0);
+    setTimeout(() => dispatch(this.onclose, { code, reason: "" }), 0);
   }
 
   #delete(id: string): void {
@@ -316,7 +320,8 @@ export class LongPollSocket implements SocketLike {
   #end(ev: { code: number; reason: string }): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.onclose?.(ev);
+    this.#stop.abort();
+    dispatch(this.onclose, ev);
   }
 }
 
@@ -347,4 +352,13 @@ function utf8Length(s: string): number {
     else n += 3;
   }
   return n;
+}
+
+/**
+ * Calls a socket handler the way a browser calls a WebSocket's: what the handler throws is
+ * reported as uncaught and never reaches the poll loop that called it, which would stop
+ * the session without a close.
+ */
+function dispatch<A extends unknown[]>(handler: ((...args: A) => void) | null, ...args: A) {
+  if (handler) notify([handler], ...args);
 }

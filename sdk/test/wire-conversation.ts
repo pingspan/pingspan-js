@@ -41,6 +41,25 @@ export function wireConversation(id: string, status = "accepted", unread = 1) {
 }
 
 /**
+ * A stand-in client for an Inbox, always connected, answering each request with `rest`;
+ * `extra` adds to or replaces its members.
+ */
+export function standInClient(
+  rest: (method: string, path: string) => Promise<unknown>,
+  extra: object = {},
+) {
+  return {
+    rest,
+    state: "connected",
+    connection: 1,
+    waitOnConnection: (ms: number) => new Promise<boolean>((r) => setTimeout(() => r(true), ms)),
+    ack: () => {},
+    presence: { receive: () => {} },
+    ...extra,
+  };
+}
+
+/**
  * An inbox on a stand-in client whose server answers each request with `rest`, the
  * writes a previous run left queued as `queued`, started with its unread totals.
  */
@@ -48,14 +67,9 @@ export async function startedInbox(
   rest: (path: string) => Promise<unknown>,
   queued: readonly unknown[] = [],
 ): Promise<Inbox> {
-  const inbox = new Inbox({
-    rest: (_method: string, path: string) => rest(path),
-    queuedMarks: async () => queued,
-    state: "connected",
-    connection: 1,
-    ack: () => {},
-    presence: { receive: () => {} },
-  } as never);
+  const inbox = new Inbox(
+    standInClient((_method, path) => rest(path), { queuedMarks: async () => queued }) as never,
+  );
   await inbox.start();
   await inbox.unread.start();
   return inbox;

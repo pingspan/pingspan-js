@@ -8,7 +8,7 @@
 // the inbox syncs. Events and sync pages can arrive in any order and more than once; of
 // two copies of an entry, the one with the higher inbox_seq wins.
 
-import { activityMicros } from "./activity.js";
+import { activityMicros, newestFirst } from "./activity.js";
 import type { ChatClient, LocalMessage } from "./client.js";
 import type { components } from "./gen/openapi.js";
 import { retryWhileConnected } from "./http.js";
@@ -22,6 +22,7 @@ import {
   withMarks,
 } from "./inbox-marks.js";
 import { madeAt, type OwnWrite, unhidden, withWrites } from "./inbox-writes.js";
+import { notify } from "./listeners.js";
 import { query } from "./query.js";
 import { type LoadStatus, type ReadableState, RepeatedRead, State } from "./state.js";
 import {
@@ -33,7 +34,7 @@ import {
   toMessage,
 } from "./types.js";
 import { type UnreadCounts, UnreadTotals } from "./unread.js";
-import { isMessage, type Outcome, type QueuedMark } from "./write-queue.js";
+import { isMessage, type Outcome, type QueuedMark, type QueuedReadAll } from "./write-queue.js";
 
 type S = components["schemas"];
 
@@ -101,7 +102,10 @@ const EPOCH = new Date(0).toISOString();
 type Listener = (entry: InboxEntry) => void;
 type RemovedListener = (conversationId: string) => void;
 
-type InboxClient = Pick<ChatClient, "rest" | "state" | "connection" | "ack" | "presence"> &
+type InboxClient = Pick<
+  ChatClient,
+  "rest" | "state" | "connection" | "ack" | "presence" | "waitOnConnection"
+> &
   Partial<
     Pick<
       ChatClient,
@@ -121,6 +125,12 @@ export class Inbox {
   /** Events past a skipped inbox_seq, by inbox_seq, until the gap closes. */
   readonly #ahead = new Map<number, WireInboxUpdate>();
   #gapTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The inbox_seq the gap timer waits for. */
+  #gapFor: number | null = null;
+  /** The inbox_seq of the event for a conversation not held that last started a sync. */
+  #syncedFor: number | null = null;
+  /** The sync retrying on a connection, which later gaps on it wait for instead of starting another. */
+  #resyncing: Resync | null = null;
   #started = false;
   /** The sync, shared by concurrent calls, and its status. */
   readonly #load = new RepeatedRead(
@@ -140,9 +150,9 @@ export class Inbox {
   readonly #state = new State<InboxSnapshot>(() => this.#snap());
   readonly #unread: UnreadTotals;
   /** Your queued reads and unread marks, by write id in queue order (inbox-marks.ts). */
-  readonly #marks = new Map<string, Mark>();
+  readonly #marks = new ByConversation<Mark>();
   /** Your queued sends and edits (failed ones too) and deletes, by write id in queue order (inbox-writes.ts). */
-  readonly #writes = new Map<string, OwnWrite>();
+  readonly #writes = new ByConversation<OwnWrite>();
   /** When this run first saw each of those writes, for one whose id holds no time. */
   readonly #seen = new Map<string, string>();
   /** When this run last retried each of those sends: it shows as sent then. */
@@ -150,7 +160,7 @@ export class Inbox {
   /** Each entry as shown with its marks and writes, kept while none changes so it keeps its identity. */
   readonly #shownEntries = new Map<
     string,
-    { held: InboxEntry; marks: string; shown: InboxEntry }
+    { held: InboxEntry; markRev: number; writeRev: number; shown: InboxEntry }
   >();
   /** Syncs begun, so a mark the server applied before one began stops showing after it. */
   #syncsBegun = 0;
@@ -225,20 +235,18 @@ export class Inbox {
     opts: { includeHidden?: boolean; status?: "accepted" | "pending" | "declined" } = {},
   ): InboxEntry[] {
     const status = opts.status ?? "accepted";
-    const all = [...this.#entries.values()]
-      .map((e) => this.#withMarks(e))
-      .filter(
-        (e) =>
-          (ownMember(e)?.status ?? "accepted") === status &&
-          (opts.includeHidden || (!ownMember(e)?.hidden && e.conversation.state !== "archived")),
-      );
-    // The server's order: last activity in microseconds, then conversation id, both
-    // descending. Public ids sort as the uuids they encode.
-    return all.sort(
-      (a, b) =>
-        activityMicros(b.lastActivityAt) - activityMicros(a.lastActivityAt) ||
-        (b.conversation.id < a.conversation.id ? -1 : 1),
-    );
+    const shown: InboxEntry[] = [];
+    for (const held of this.#entries.values()) {
+      const e = this.#withMarks(held);
+      const own = ownMember(e);
+      if (
+        (own?.status ?? "accepted") === status &&
+        (opts.includeHidden || (!own?.hidden && e.conversation.state !== "archived"))
+      ) {
+        shown.push(e);
+      }
+    }
+    return newestFirst(shown);
   }
 
   /**
@@ -251,9 +259,12 @@ export class Inbox {
     const count = Math.min(Math.max(rows, 0), 100);
     let ids = "";
     let stop = () => {};
+    let following = true;
+    let queued = false;
     const refresh = () => {
-      const others = this.entries()
-        .slice(0, count)
+      const others = this.#state
+        .get()
+        .entries.slice(0, count)
         .flatMap((e) => {
           const own = ownMember(e);
           return e.conversation.members.filter((m) => m !== own).map((m) => m.userId);
@@ -267,9 +278,21 @@ export class Inbox {
       previous();
     };
     refresh();
-    const offChanged = this.on("changed", refresh);
-    const offRemoved = this.on("removed", refresh);
+    // A sync changes many entries at once: the list is read again once after them, not
+    // once per entry, which would sort the whole inbox for each. It is read from the
+    // state's snapshot, which a UI showing the inbox then reads without sorting it again.
+    const later = () => {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (following) refresh();
+      });
+    };
+    const offChanged = this.on("changed", later);
+    const offRemoved = this.on("removed", later);
     return () => {
+      following = false;
       offChanged();
       offRemoved();
       stop();
@@ -415,7 +438,7 @@ export class Inbox {
       this.#unread.marksChanged();
       for (const e of held.entries) {
         const shown = this.#withMarks(e);
-        for (const fn of this.#listeners) fn(shown);
+        notify(this.#listeners, shown);
       }
       return true;
     } catch (e) {
@@ -473,7 +496,11 @@ export class Inbox {
     ]);
     const left = this.#leftWhileSeeding;
     this.#leftWhileSeeding = null;
-    for (const w of queued) if (!this.#marks.has(w.id) && !left?.has(w.id)) this.markQueued(w);
+    for (const w of queued) {
+      if (left?.has(w.id)) continue;
+      if (w.kind === "readAll") this.readAllQueued(w);
+      else if (!this.#marks.has(w.id)) this.markQueued(w);
+    }
     for (const w of writes) if (!this.#writes.has(w.id) && !left?.has(w.id)) this.#writeQueued(w);
   }
 
@@ -548,18 +575,23 @@ export class Inbox {
 
   /** The writes of one conversation, in queue order. */
   #writesOf(conversationId: string): OwnWrite[] {
-    return [...this.#writes.values()].filter((w) => w.conversationId === conversationId);
+    return this.#writes.of(conversationId);
   }
 
-  /** The writes of a conversation changed: its entry shows it. */
+  /** The writes of a conversation changed: its entry shows it, and so does `changed`. */
   #writesChanged(conversationId: string) {
-    if (this.#marksOf(conversationId).length === 0 && this.#writesOf(conversationId).length === 0)
-      this.#shownEntries.delete(conversationId);
     const held = this.#entries.get(conversationId);
     if (!held) return;
-    this.#state.changed();
+    if (this.#listeners.size === 0) {
+      this.#state.changed();
+      return;
+    }
+    const prev = this.#shownEntries.get(conversationId)?.shown;
     const shown = this.#withMarks(held);
-    for (const fn of this.#listeners) fn(shown);
+    if (shown !== prev) {
+      this.#state.changed();
+      notify(this.#listeners, shown);
+    }
   }
 
   /**
@@ -634,11 +666,7 @@ export class Inbox {
       syncedAfter: this.#syncsBegun,
     });
     this.#unread.markApplied();
-    if (held) {
-      const before = this.#markedDelta(held);
-      this.#dropShown(held);
-      this.#hold(before, this.#markedDelta(held));
-    }
+    if (held) this.#dropShownHolding(held);
     this.#marksChanged(w.conversationId);
   }
 
@@ -648,47 +676,180 @@ export class Inbox {
     if (this.#marks.delete(w.id)) this.#marksChanged(w.conversationId);
   }
 
+  /**
+   * @internal What a read of every conversation shows read while it waits: each entry the
+   * server's mark_all_read would change, as the inbox shows it now (an accepted
+   * conversation, active or frozen, not hidden, with something unread or marked), with the
+   * seq of the latest message the server's read will reach.
+   */
+  readAllTargets(): Record<string, number> {
+    const upTo: Record<string, number> = {};
+    for (const held of this.#entries.values()) {
+      const e = this.#withMarks(held);
+      const own = ownMember(e);
+      const c = e.conversation;
+      if (own?.status !== "accepted" || own.hidden === true) continue;
+      if (c.state !== "active" && c.state !== "frozen") continue;
+      const last = Math.max(c.lastSeq, c.lastMessage?.seq ?? 0);
+      const unread =
+        own.readSeq < last ||
+        own.unreadFromSeq !== null ||
+        (own.unreadCount ?? 0) > 0 ||
+        (own.mentionCount ?? 0) > 0;
+      if (!unread) continue;
+      // The server's read never names a shadowed message (mark_all_read), so it stops
+      // short of a shadowed latest message of yours, and of any past the latest you hold:
+      // the entry shows the read once its receipt reaches what the server will read.
+      const latest = c.lastMessage;
+      upTo[c.id] =
+        latest === null ? last : latest.moderation === "shadowed" ? own.readSeq : latest.seq;
+    }
+    return upTo;
+  }
+
+  /** @internal A read of every conversation was queued, or changed state; the inbox shows it. */
+  readAllQueued(w: QueuedReadAll) {
+    if (w.state === "failed") return;
+    const changed: string[] = [];
+    for (const [conversationId, seq] of Object.entries(w.upTo)) {
+      const id = readAllMark(w.id, conversationId);
+      if (this.#marks.get(id)?.state === "applied") continue;
+      this.#marks.set(id, { conversationId, kind: "readAll", seq, state: "queued" });
+      changed.push(conversationId);
+    }
+    if (changed.length > 0) this.#marksChangedMany(changed);
+  }
+
+  /**
+   * @internal The server read every conversation and answered with your unread totals:
+   * they show at once, and each entry shows read until the inbox holds an entry that shows
+   * it, or a sync begun after it ends.
+   */
+  readAllApplied(w: QueuedReadAll, counts: UnreadCounts) {
+    this.#leftWhileSeeding?.add(w.id);
+    const changed: string[] = [];
+    for (const [conversationId, seq] of Object.entries(w.upTo)) {
+      const id = readAllMark(w.id, conversationId);
+      const mark = this.#marks.get(id);
+      if (mark === undefined) continue;
+      const held = this.#entries.get(conversationId);
+      const own = held && ownMember(held);
+      // Before the inbox started its first sync reads the answer: a mark kept until then
+      // would never leave.
+      if (!this.#started || held === undefined || own === undefined) {
+        this.#marks.delete(id);
+        changed.push(conversationId);
+        continue;
+      }
+      this.#marks.set(id, {
+        conversationId,
+        kind: "readAll",
+        seq,
+        state: "applied",
+        applied: seq,
+        member: own,
+        heldSeq: held.inboxSeq,
+        countedAfter: this.#unread.readsBegun,
+        syncedAfter: this.#syncsBegun,
+      });
+      this.#dropShownHolding(held);
+      changed.push(conversationId);
+    }
+    // After the marks, so the totals count them as applied before the answer was made.
+    this.#unread.answered(counts);
+    if (changed.length > 0) this.#marksChangedMany(changed);
+  }
+
+  /** @internal A read of every conversation left the queue unapplied: refused or discarded. */
+  readAllGone(w: QueuedReadAll) {
+    this.#leftWhileSeeding?.add(w.id);
+    const changed: string[] = [];
+    for (const conversationId of Object.keys(w.upTo)) {
+      if (this.#marks.delete(readAllMark(w.id, conversationId))) changed.push(conversationId);
+    }
+    if (changed.length > 0) this.#marksChangedMany(changed);
+  }
+
   /** The marks of one conversation, in queue order. */
   #marksOf(conversationId: string): Mark[] {
-    return [...this.#marks.values()].filter((m) => m.conversationId === conversationId);
+    return this.#marks.of(conversationId);
   }
 
   /** The entry as shown: with your queued reads, unread marks, sends, edits and deletes. */
   #withMarks(held: InboxEntry): InboxEntry {
-    const marks = this.#marksOf(held.conversation.id);
-    const writes = this.#writesOf(held.conversation.id);
-    if (marks.length === 0 && writes.length === 0) return held;
-    const key = JSON.stringify([marks, writes, writes.map(this.#madeAt)]);
-    const cached = this.#shownEntries.get(held.conversation.id);
-    if (cached && cached.held === held && cached.marks === key) return cached.shown;
+    const id = held.conversation.id;
+    const markRev = this.#marks.revision(id);
+    const writeRev = this.#writes.revision(id);
+    if (markRev === 0 && writeRev === 0) {
+      // Nothing shows on it any more: the entry as shown before is not kept.
+      this.#shownEntries.delete(id);
+      return held;
+    }
+    const cached = this.#shownEntries.get(id);
+    if (
+      cached &&
+      cached.held === held &&
+      cached.markRev === markRev &&
+      cached.writeRev === writeRev
+    )
+      return cached.shown;
+    const marks = this.#marksOf(id);
+    const writes = this.#writesOf(id);
     const shown = withWrites(withMarks(held, marks), writes, this.#madeAt);
     // An entry the marks leave as it was keeps its identity, so a UI does not render again.
     const same = cached && sameEntry(cached.shown, shown) ? cached.shown : shown;
-    this.#shownEntries.set(held.conversation.id, { held, marks: key, shown: same });
+    this.#shownEntries.set(id, { held, markRev, writeRev, shown: same });
     return same;
   }
 
   /** Stops showing the applied marks that the entry, as the server sent it, shows. */
   #dropShown(held: InboxEntry): boolean {
     let dropped = false;
-    for (const [id, mark] of this.#marks)
-      if (mark.conversationId === held.conversation.id && shows(held, mark)) {
+    for (const [id, mark] of this.#marks.entriesOf(held.conversation.id))
+      if (shows(held, mark)) {
         this.#marks.delete(id);
         dropped = true;
       }
     return dropped;
   }
 
+  /** Drops applied marks `held` already shows, holding any totals delta they carried. */
+  #dropShownHolding(held: InboxEntry) {
+    if (!this.#marks.someOf(held.conversation.id, (m) => shows(held, m))) return;
+    const before = this.#unread.readsBegun > 0 ? this.#markedDelta(held) : null;
+    this.#dropShown(held);
+    if (before !== null) this.#hold(before, this.#markedDelta(held));
+  }
+
   /** The marks of a conversation changed: its entry and the totals show it. */
   #marksChanged(conversationId: string) {
-    if (this.#marksOf(conversationId).length === 0 && this.#writesOf(conversationId).length === 0)
-      this.#shownEntries.delete(conversationId);
     this.#unread.marksChanged();
-    const held = this.#entries.get(conversationId);
-    if (!held) return;
+    this.#writesChanged(conversationId);
+  }
+
+  /** The marks of several conversations changed in one step: notify totals and state once. */
+  #marksChangedMany(conversationIds: Iterable<string>) {
+    this.#unread.marksChanged();
+    // Every entry as shown is made before any listener runs: a listener that reads the
+    // inbox would otherwise make the next one first, and it would seem not to have changed.
+    const changed: string[] = [];
+    for (const conversationId of conversationIds) {
+      const held = this.#entries.get(conversationId);
+      if (!held) continue;
+      if (this.#listeners.size === 0) {
+        this.#state.changed();
+        return;
+      }
+      const prev = this.#shownEntries.get(conversationId)?.shown;
+      if (this.#withMarks(held) !== prev) changed.push(conversationId);
+    }
+    if (changed.length === 0) return;
     this.#state.changed();
-    const shown = this.#withMarks(held);
-    for (const fn of this.#listeners) fn(shown);
+    for (const conversationId of changed) {
+      // A listener before it may have changed or removed it: it reports the entry as now.
+      const held = this.#entries.get(conversationId);
+      if (held) notify(this.#listeners, this.#withMarks(held));
+    }
   }
 
   /**
@@ -702,7 +863,7 @@ export class Inbox {
     this.#uncounted = this.#uncounted.filter((u) => u.countedAfter > through);
     for (const u of this.#uncounted) addTo(delta, u.delta, 1);
     const now = Date.now();
-    for (const id of new Set([...this.#marks.values()].map((m) => m.conversationId))) {
+    for (const id of this.#marks.conversations()) {
       const held = this.#entries.get(id);
       if (held) addTo(delta, this.#markedDelta(held, through, now), 1);
     }
@@ -845,6 +1006,10 @@ export class Inbox {
         if (this.#entries.has(u.conversation_id)) this.#apply(u);
         // A conversation deleted or left before the inbox held it needs nothing.
         else if (n > this.#seq && !(u.conversation && gone(u.conversation))) {
+          // Once per event: a sync that ended short of it (a lagging read) leaves it to the
+          // gap wait, rather than syncing again at once, and again.
+          if (this.#syncedFor === n) break;
+          this.#syncedFor = n;
           void this.#resync();
           return;
         }
@@ -856,11 +1021,37 @@ export class Inbox {
     this.#watchGap();
   }
 
-  /** Syncs when a skipped number is still missing after GAP_WAIT_MS. */
+  /**
+   * @internal The client disconnected: the gap timer would only keep the process awake, or
+   * sync after a sign-out. The welcome of the next connection syncs from #seq anyway.
+   */
+  pause() {
+    this.#stopGapTimer();
+    this.#ahead.clear();
+  }
+
+  #stopGapTimer() {
+    if (this.#gapTimer !== null) clearTimeout(this.#gapTimer);
+    this.#gapTimer = null;
+    this.#gapFor = null;
+  }
+
+  /**
+   * Syncs when a skipped number is still missing after GAP_WAIT_MS. Each gap gets its own
+   * wait: once one fills, the next missing number waits from then, not from the first.
+   */
   #watchGap() {
-    if (this.#ahead.size === 0 || this.#gapTimer !== null) return;
+    if (this.#ahead.size === 0) {
+      this.#stopGapTimer();
+      return;
+    }
+    const missing = (this.#seq ?? 0) + 1;
+    if (this.#gapTimer !== null && this.#gapFor === missing) return;
+    this.#stopGapTimer();
+    this.#gapFor = missing;
     this.#gapTimer = setTimeout(() => {
       this.#gapTimer = null;
+      this.#gapFor = null;
       if (this.#ahead.size > 0) void this.#resync();
     }, GAP_WAIT_MS);
   }
@@ -868,10 +1059,41 @@ export class Inbox {
   /**
    * A sync the inbox starts itself: after a welcome, a gap or a new conversation. It
    * retries with backoff while the connection it started on stays up; the next welcome
-   * starts its own.
+   * starts its own. One runs per connection: a gap or event while it retries waits for it,
+   * since its next pass reads from where the inbox is then.
    */
   #resync(): Promise<void> {
-    return retryWhileConnected(this.#client, () => this.sync());
+    const connection = this.#client.connection;
+    const running = this.#resyncing;
+    if (running !== null && running.connection === connection) {
+      // A pass of its own under way may have read its pages before what asks for this one,
+      // such as a new conversation's event: it runs once more. It asks until its loop has
+      // checked for the last time, which the sync's own status, cleared a few turns after
+      // its last pass, cannot tell. One waiting out a backoff reads from where the inbox is
+      // then anyway, so it is left to its wait, but a sync the app runs meanwhile takes
+      // another pass.
+      if (running.passing) running.again = true;
+      else if (this.#load.running !== null) void this.sync().catch(() => undefined);
+      return running.done;
+    }
+    const entry: Resync = { connection, passing: false, again: false, done: Promise.resolve() };
+    entry.done = retryWhileConnected(this.#client, async () => {
+      entry.passing = true;
+      try {
+        do {
+          entry.again = false;
+          await this.sync();
+        } while (entry.again);
+      } finally {
+        entry.passing = false;
+      }
+      // In the same turn as the last check, so a call from now on starts its own.
+      if (this.#resyncing === entry) this.#resyncing = null;
+    }).finally(() => {
+      if (this.#resyncing === entry) this.#resyncing = null;
+    });
+    this.#resyncing = entry;
+    return entry.done;
   }
 
   /** One pass of a sync: every page since #seq. */
@@ -927,7 +1149,7 @@ export class Inbox {
       for (const id of before)
         if (!this.#entries.has(id)) {
           this.#shownEntries.delete(id);
-          for (const fn of this.#removedListeners) fn(id);
+          notify(this.#removedListeners, id);
         }
     }
     if (whole || fresh) this.#unsavedReset = true;
@@ -942,13 +1164,12 @@ export class Inbox {
       if (mark.state === "applied" && mark.syncedAfter < begun) read.add(mark.conversationId);
     for (const id of read) {
       const held = this.#entries.get(id);
-      const before = held && this.#markedDelta(held);
-      for (const [markId, mark] of this.#marks)
-        if (mark.state === "applied" && mark.syncedAfter < begun && mark.conversationId === id)
-          this.#marks.delete(markId);
-      if (held && before) this.#hold(before, this.#markedDelta(held));
-      this.#marksChanged(id);
+      const before = held && this.#unread.readsBegun > 0 ? this.#markedDelta(held) : null;
+      for (const [markId, mark] of this.#marks.entriesOf(id))
+        if (mark.state === "applied" && mark.syncedAfter < begun) this.#marks.delete(markId);
+      if (held && before !== null) this.#hold(before, this.#markedDelta(held));
     }
+    if (read.size > 0) this.#marksChangedMany(read);
     this.#synced = true;
     this.#advance();
     this.#save();
@@ -1017,13 +1238,13 @@ export class Inbox {
     this.#save();
     this.#shownEntries.delete(conversationId);
     this.#state.changed();
-    for (const fn of this.#removedListeners) fn(conversationId);
+    notify(this.#removedListeners, conversationId);
   }
 
   #put(e: InboxEntry) {
     const id = e.conversation.id;
     const held = this.#entries.get(id);
-    const marked = this.#marksOf(id).length > 0;
+    const marked = this.#marks.revision(id) !== 0;
     const before = marked && held ? this.#markedDelta(held) : null;
     this.#entries.set(id, e);
     this.#unsavedGone.delete(id);
@@ -1035,9 +1256,12 @@ export class Inbox {
     if (marked) this.#unread.marksChanged();
     this.#state.changed();
     const shown = this.#withMarks(e);
-    for (const fn of this.#listeners) fn(shown);
+    notify(this.#listeners, shown);
   }
 }
+
+/** The key of one conversation's mark of the read of every conversation `writeId`. */
+const readAllMark = (writeId: string, conversationId: string) => `${writeId}/${conversationId}`;
 
 /** What a queued change of your member asks, as a mark keeps it. */
 function markOf(w: QueuedMark): MarkAsk {
@@ -1086,7 +1310,30 @@ function withSenderReceipts(e: InboxEntry): InboxEntry {
 }
 
 function sameEntry(a: InboxEntry, b: InboxEntry): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return sameValue(a, b);
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  for (const k of Object.keys(aObj)) {
+    const av = aObj[k];
+    const bv = bObj[k];
+    if (av === undefined && bv === undefined) continue;
+    if (!sameValue(av, bv)) return false;
+  }
+  for (const k of Object.keys(bObj)) {
+    if (bObj[k] !== undefined && aObj[k] === undefined) return false;
+  }
+  return true;
 }
 
 /**
@@ -1108,4 +1355,98 @@ function addTo(a: UnreadCounts, b: UnreadCounts, n: 1 | -1) {
 
 function sameEntries(a: readonly InboxEntry[], b: readonly InboxEntry[]): boolean {
   return a.length === b.length && a.every((e, i) => e === b[i]);
+}
+
+/** A sync the inbox retries on one connection (#resync). */
+interface Resync {
+  connection: number;
+  /** Its loop is in a pass, from its start until its loop checked `again` for the last time. */
+  passing: boolean;
+  /** Something asked for another pass while one ran. */
+  again: boolean;
+  done: Promise<void>;
+}
+
+/**
+ * Items by id, in the order they were added, with each conversation's kept apart: the
+ * inbox asks for one conversation's marks and writes on every change of its entry, which a
+ * scan of all of them would make cost the whole queue each time.
+ */
+class ByConversation<T extends { conversationId: string }> {
+  readonly #all = new Map<string, T>();
+  readonly #of = new Map<string, { map: Map<string, T>; rev: number }>();
+  #nextRev = 1;
+
+  get(id: string): T | undefined {
+    return this.#all.get(id);
+  }
+
+  has(id: string): boolean {
+    return this.#all.has(id);
+  }
+
+  set(id: string, item: T) {
+    const before = this.#all.get(id);
+    if (before !== undefined && before.conversationId !== item.conversationId)
+      this.#unindex(id, before.conversationId);
+    this.#all.set(id, item);
+    let bucket = this.#of.get(item.conversationId);
+    if (bucket === undefined) {
+      bucket = { map: new Map(), rev: this.#nextRev++ };
+      this.#of.set(item.conversationId, bucket);
+    } else {
+      bucket.rev = this.#nextRev++;
+    }
+    bucket.map.set(id, item);
+  }
+
+  delete(id: string): boolean {
+    const item = this.#all.get(id);
+    if (item === undefined) return false;
+    this.#all.delete(id);
+    this.#unindex(id, item.conversationId);
+    return true;
+  }
+
+  values(): IterableIterator<T> {
+    return this.#all.values();
+  }
+
+  /** Monotonic revision of one conversation's items; 0 when it has none. */
+  revision(conversationId: string): number {
+    return this.#of.get(conversationId)?.rev ?? 0;
+  }
+
+  /** Whether any item of `conversationId` matches `pred`. */
+  someOf(conversationId: string, pred: (item: T) => boolean): boolean {
+    const bucket = this.#of.get(conversationId);
+    if (bucket === undefined) return false;
+    for (const item of bucket.map.values()) if (pred(item)) return true;
+    return false;
+  }
+
+  /** One conversation's items, in the order they were added. */
+  of(conversationId: string): T[] {
+    const bucket = this.#of.get(conversationId);
+    return bucket === undefined ? [] : [...bucket.map.values()];
+  }
+
+  /** One conversation's items with their ids, a copy, so the caller may delete them. */
+  entriesOf(conversationId: string): [string, T][] {
+    const bucket = this.#of.get(conversationId);
+    return bucket === undefined ? [] : [...bucket.map.entries()];
+  }
+
+  /** The conversations with an item, a copy. */
+  conversations(): string[] {
+    return [...this.#of.keys()];
+  }
+
+  #unindex(id: string, conversationId: string) {
+    const bucket = this.#of.get(conversationId);
+    if (bucket === undefined) return;
+    bucket.map.delete(id);
+    if (bucket.map.size === 0) this.#of.delete(conversationId);
+    else bucket.rev = this.#nextRev++;
+  }
 }

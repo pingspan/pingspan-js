@@ -22,6 +22,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   PingSpanProvider,
   useAddReaction,
+  useAgentStatus,
   useAttachmentViewer,
   useChatClient,
   useConnection,
@@ -30,6 +31,7 @@ import {
   useDiscardWrite,
   useEditMessage,
   useLinkPreview,
+  useMarkAllRead,
   useMarkRead,
   useMarkUnread,
   useMessages,
@@ -39,6 +41,7 @@ import {
   useRetryWrite,
   useSendMessage,
   useSignOut,
+  useStopReply,
   useSuspenseConversation,
   useSuspenseInbox,
   useSuspenseMessages,
@@ -181,6 +184,21 @@ function Typing({ renders }: { renders: { count: number } }) {
   return <p>typing: {typing.join(",")}</p>;
 }
 
+function AgentLine({ renders }: { renders: { count: number } }) {
+  const status = useAgentStatus("c1");
+  renders.count++;
+  return <p>agent: {status === null ? "idle" : `${status.state} ${status.label ?? ""}`}</p>;
+}
+
+function StopButton() {
+  const stop = useStopReply("c1");
+  return (
+    <button type="button" onClick={() => void stop("m3").catch(() => {})}>
+      stop
+    </button>
+  );
+}
+
 function SuspenseList() {
   const { messages } = useSuspenseMessages("c1");
   return <p>{messages.length} messages</p>;
@@ -241,6 +259,7 @@ const liveMessage = (seq: number): Message => ({
   clientMessageId: `cm${seq}`,
   senderId: "bob",
   type: "text",
+  customType: null,
   text: `hello ${seq}`,
   attachments: [],
   parentMessageId: null,
@@ -256,6 +275,7 @@ const liveMessage = (seq: number): Message => ({
   deletedAt: null,
   reactions: [],
   linkPreview: null,
+  stream: null,
 });
 
 test("useMessages shows loading, then the conversation's messages", async () => {
@@ -299,6 +319,91 @@ test("a typing change renders the typing component only, a message the list only
   handle.endTyping();
 });
 
+const streamingReply = (): Message => ({
+  ...liveMessage(3),
+  senderId: "bot",
+  text: null,
+  stream: { state: "streaming", finishReason: null },
+});
+
+test("a streaming reply's text grows in the list, and its agent's status renders only the status line", async () => {
+  serve();
+  const list = { count: 0 };
+  const agent = { count: 0 };
+  render(
+    <>
+      <MessageList renders={list} />
+      <AgentLine renders={agent} />
+    </>,
+    { wrapper: Shared },
+  );
+  await screen.findByText("hello 2 (sent)");
+  const handle = client.conversation("c1");
+  await act(async () => {
+    handle.receive(streamingReply());
+  });
+  await act(async () => {
+    handle.receiveDelta({ conversationId: "c1", messageId: "m3", offset: 0, text: "Three " });
+    handle.receiveDelta({ conversationId: "c1", messageId: "m3", offset: 6, text: "flights" });
+  });
+  expect(await screen.findByText("Three flights (sent)")).toBeTruthy();
+
+  const listBefore = list.count;
+  await act(async () => {
+    handle.receiveAgentStatus({
+      conversationId: "c1",
+      messageId: "m3",
+      userId: "bot",
+      state: "tool",
+      label: "Searching flights",
+    });
+  });
+  expect(await screen.findByText("agent: tool Searching flights")).toBeTruthy();
+  expect(list.count).toBe(listBefore);
+  await act(async () => {
+    handle.receiveAgentStatus({ messageId: "m3", state: null });
+  });
+  expect(await screen.findByText("agent: idle")).toBeTruthy();
+  expect(agent.count).toBeGreaterThan(0);
+});
+
+test("useStopReply stops the reply and resolves with its stored message", async () => {
+  serve();
+  const served = globalThis.fetch;
+  const stops: string[] = [];
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/stop") && init?.method === "POST") {
+      stops.push(url.pathname);
+      const message = { ...wireMessage(3, "Three"), sender_id: "bot" };
+      return new Response(
+        JSON.stringify({
+          reply_id: "r",
+          message: { ...message, version: 4, stream: { state: "done", finish_reason: "stopped" } },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }
+    return served(input, init);
+  });
+  render(
+    <>
+      <MessageList />
+      <StopButton />
+    </>,
+    { wrapper: Shared },
+  );
+  await screen.findByText("hello 2 (sent)");
+  await act(async () => {
+    client.conversation("c1").receive(streamingReply());
+  });
+  await act(async () => {
+    screen.getByText("stop").click();
+  });
+  await waitFor(() => expect(stops).toEqual(["/v1/replies/rpl_c1m3/stop"]));
+  expect(await screen.findByText("Three (sent)")).toBeTruthy();
+});
+
 test("a burst of live messages renders the list once", async () => {
   serve();
   const list = { count: 0 };
@@ -312,6 +417,44 @@ test("a burst of live messages renders the list once", async () => {
   expect(await screen.findByText("hello 52 (sent)")).toBeTruthy();
   // StrictMode renders each update twice in development.
   expect(list.count - before).toBeLessThanOrEqual(2);
+});
+
+test("the client frees a conversation's handle once no component shows it (B-7)", async () => {
+  serve();
+  const typing = { count: 0 };
+  const { rerender } = render(
+    <>
+      <MessageList />
+      <Typing renders={typing} />
+    </>,
+    { wrapper: Shared },
+  );
+  await screen.findByText("hello 2 (sent)");
+  // StrictMode mounted each component twice: the handle the first mount let go is back.
+  const handle = client.conversation("c1");
+  await act(async () => handle.receive(liveMessage(3)));
+  expect(await screen.findByText("hello 3 (sent)")).toBeTruthy();
+
+  rerender(<Typing renders={typing} />);
+  expect(client.conversation("c1")).toBe(handle);
+  rerender(<p>closed</p>);
+  expect(client.conversation("c1")).not.toBe(handle);
+});
+
+let retryWrite: (writeId: string) => Promise<boolean> = async () => false;
+function RetryButton() {
+  retryWrite = useRetryWrite("c1");
+  return null;
+}
+
+test("a write hook frees the handle of a conversation no component shows once the write settles", async () => {
+  serve();
+  render(<RetryButton />, { wrapper: Shared });
+  const handle = client.conversation("c1");
+  await act(async () => {
+    await retryWrite("w_unknown");
+  });
+  expect(client.conversation("c1")).not.toBe(handle);
 });
 
 test("useSuspenseMessages suspends until the first read", async () => {
@@ -1189,8 +1332,10 @@ test("a new store, as one opened again, makes a new client", async () => {
 });
 
 let send: ReturnType<typeof useSendMessage> | undefined;
+let markAllRead: ReturnType<typeof useMarkAllRead> | undefined;
 function Sender() {
   send = useSendMessage("c1");
+  markAllRead = useMarkAllRead();
   return null;
 }
 
@@ -1213,6 +1358,7 @@ test("without a user, writes reject with signed_out and suspense hooks wait for 
   const view = render(app(null));
   expect(screen.getByText("waiting for a user")).toBeTruthy();
   await expect(send?.({ text: "hi" })).rejects.toMatchObject({ code: "signed_out" });
+  await expect(markAllRead?.()).rejects.toMatchObject({ code: "signed_out" });
   view.rerender(app("me"));
   expect(await screen.findByText(/chats: \d+/)).toBeTruthy();
 });
@@ -1469,6 +1615,7 @@ function StabilityProbe({ tag, report }: { tag: string; report: StabilityReport 
     useRemoveReaction("c1"),
     useMarkRead("c1"),
     useMarkUnread("c1"),
+    useMarkAllRead(),
     useOpenAttachment("c1"),
     useTypingSignal("c1"),
     useRetryWrite("c1"),
@@ -1555,7 +1702,7 @@ test("useMessages wrapper, useUnreadCount, inline selectors, write hooks, and co
   expect(beforeMsg).toBeDefined();
   expect(beforeSel).toBeDefined();
   expect(beforeArr).toBeDefined();
-  expect(beforeWrites).toHaveLength(12);
+  expect(beforeWrites).toHaveLength(13);
 
   // Unrelated parent re-render keeps wrapper object, inline object/array selectors, and writes identical.
   await act(async () => {
@@ -1882,17 +2029,30 @@ function Viewer({ file }: { file: Attachment }) {
 }
 
 test("useAttachmentViewer redraws when the user's window and then its links end", async () => {
-  const me = new ChatClient({ token: "user-token", apiUrl: "http://api.test/v1", userId: "me" });
-  // Opened 88.5 s ago with two opens: the window ends in 300 ms, its links 90 s after the
-  // open (in 1.5 s), so a busy runner still draws the first state before the window ends,
-  // and a timer it fires late still draws the state between.
-  render(
-    <PingSpanProvider client={me}>
-      <Viewer file={openedPhoto(88_500, 300, 2)} />
-    </PingSpanProvider>,
-  );
-  expect(screen.getByText("showing openable")).toBeTruthy();
-  // While the ended window's links last, an open would start nothing.
-  expect(await screen.findByText("hidden used")).toBeTruthy();
-  expect(await screen.findByText("hidden openable", {}, { timeout: 3000 })).toBeTruthy();
+  // The test owns the clock: on a busy runner the real one drew "hidden used" and then
+  // missed the links' end for 3 s, so the hook's timers and Date.now() move together here.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const me = new ChatClient({ token: "user-token", apiUrl: "http://api.test/v1", userId: "me" });
+    // Opened 88.5 s ago with two opens: the window ends in 300 ms, its links 90 s after the
+    // open (in 1.5 s).
+    render(
+      <PingSpanProvider client={me}>
+        <Viewer file={openedPhoto(88_500, 300, 2)} />
+      </PingSpanProvider>,
+    );
+    expect(screen.getByText("showing openable")).toBeTruthy();
+    // Each state lasts until its own change: a redraw early or late fails here.
+    await act(async () => vi.advanceTimersByTime(299));
+    expect(screen.getByText("showing openable")).toBeTruthy();
+    await act(async () => vi.advanceTimersByTime(1));
+    // While the ended window's links last, an open would start nothing.
+    expect(screen.getByText("hidden used")).toBeTruthy();
+    await act(async () => vi.advanceTimersByTime(1_199));
+    expect(screen.getByText("hidden used")).toBeTruthy();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(screen.getByText("hidden openable")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });

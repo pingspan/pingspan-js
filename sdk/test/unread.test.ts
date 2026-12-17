@@ -3,20 +3,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Inbox } from "../dist/esm/inbox.js";
+import { standInClient } from "./wire-conversation.ts";
 
 function inboxWith(answers: Array<{ messages: number; conversations: number; mentions: number }>) {
   const paths: string[] = [];
-  const inbox = new Inbox({
-    rest: async (_method: string, path: string) => {
+  const inbox = new Inbox(
+    standInClient(async (_method: string, path: string) => {
       paths.push(path);
       const next = answers.length > 1 ? answers.shift() : answers[0];
       return next;
-    },
-    state: "connected",
-    connection: 1,
-    ack: () => {},
-    presence: { receive: () => {} },
-  } as never);
+    }) as never,
+  );
   return { inbox, paths };
 }
 
@@ -86,16 +83,12 @@ test("nothing is read before start(), and nothing after stop()", async (t) => {
 
 test("a failed first read is an error a later start() retries", async () => {
   let fail = true;
-  const inbox = new Inbox({
-    rest: async () => {
+  const inbox = new Inbox(
+    standInClient(async () => {
       if (fail) throw new Error("offline");
       return { messages: 2, conversations: 1, mentions: 0 };
-    },
-    state: "connected",
-    connection: 1,
-    ack: () => {},
-    presence: { receive: () => {} },
-  } as never);
+    }) as never,
+  );
 
   await inbox.unread.start();
   assert.equal(inbox.unread.state.get().status, "error");

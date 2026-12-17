@@ -136,6 +136,23 @@ test("a link is looked up once it stayed, and one unfollowed before is never loo
   assert.deepEqual(asked, ["https://example.com/a"]);
 });
 
+test("after a sign-out stops the previews, a link is never looked up", async () => {
+  const asked: string[] = [];
+  const previews = new LinkPreviews(async (url) => {
+    asked.push(url);
+    return null;
+  });
+  const before = previews.follow("https://example.com/a");
+  previews.stop();
+  // A composer still on screen goes on following links: none may use the old user's token.
+  previews.follow("https://example.com/b");
+  previews.follow("https://example.com/a");
+  before();
+  await new Promise((r) => setTimeout(r, 700));
+  assert.deepEqual(asked, []);
+  assert.equal(previews.state.get().size, 0);
+});
+
 test("a failed lookup is kept as an error, and the next follow tries again", async () => {
   let fail = true;
   const previews = new LinkPreviews(async () => {
@@ -235,4 +252,34 @@ test("the client looks a link up with its scheme in lowercase, as the API takes 
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("past 50 answered links no one follows, the one answered longest ago goes; followed ones stay", async () => {
+  const link = (i: number) => `https://example.com/${i}`;
+  // Link 0 is followed first but answered last, so answer order differs from follow order.
+  let answerFirst = () => {};
+  const firstAnswered = new Promise<void>((r) => (answerFirst = r));
+  const previews = new LinkPreviews(async (url) => {
+    if (url === link(0)) await firstAnswered;
+    return { url, title: "T", description: null, siteName: null, image: null };
+  });
+  const kept = previews.follow("https://example.com/kept");
+  const stops = Array.from({ length: 51 }, (_, i) => previews.follow(link(i)));
+  const ready = (url: string) => previews.state.get().get(url)?.status === "ready";
+  await until(
+    () => Array.from({ length: 50 }, (_, i) => link(i + 1)).every(ready),
+    "links 1 to 50 were answered",
+  );
+  answerFirst();
+  await until(() => ready(link(0)), "link 0 was answered");
+  for (const stop of stops) stop();
+  // The next answer evicts down to 50 idle links.
+  previews.follow("https://example.com/next");
+  await until(() => ready("https://example.com/next"), "the next link was answered");
+  const held = previews.state.get();
+  assert.equal(held.has(link(1)), false, "the idle link answered longest ago was kept");
+  assert.equal(held.has(link(0)), true, "a link was evicted by when it was followed, not answered");
+  assert.equal(held.has(link(2)), true);
+  assert.equal(held.has("https://example.com/kept"), true, "a followed link was dropped");
+  kept();
 });

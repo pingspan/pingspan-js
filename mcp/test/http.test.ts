@@ -50,7 +50,10 @@ test("the config refuses what would leak a token or a secret, and never echoes i
       (err: unknown) => err instanceof ConfigError && !err.message.includes("too-short-secret"),
       JSON.stringify(change),
     );
-  assert.equal(loadHttpConfig({ ...ENV, MCP_URL: "http://mcp:3001/mcp" }).issuer, "http://mcp:3001");
+  assert.equal(
+    loadHttpConfig({ ...ENV, MCP_URL: "http://mcp:3001/mcp" }).issuer,
+    "http://mcp:3001",
+  );
 });
 
 const key = new TextEncoder().encode(SECRET);
@@ -114,7 +117,10 @@ test("a connection token is ac_ and a 5-minute JWT for the Edge API", async () =
   const token = await new Tickets(key).connectionToken("connection-1");
   assert.match(token, /^ac_/);
   const [, body] = token.slice(3).split(".");
-  const claims = JSON.parse(Buffer.from(body ?? "", "base64url").toString()) as Record<string, unknown>;
+  const claims = JSON.parse(Buffer.from(body ?? "", "base64url").toString()) as Record<
+    string,
+    unknown
+  >;
   assert.equal(claims.sub, "connection-1");
   assert.equal(claims.aud, "pingspan-edge-mcp");
   assert.equal(Number(claims.exp) - Number(claims.iat), 300);

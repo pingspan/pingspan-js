@@ -1,5 +1,6 @@
 // messages_send, messages_edit, messages_label_attachment, messages_preview_link,
-// messages_remove_link_preview and messages_list: driving adapters over chat.messages.
+// messages_remove_link_preview, messages_list and messages_list_versions: driving adapters
+// over chat.messages.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ChatServer, MessageContent, UploadedAttachmentInput } from "@pingspan/sdk/server";
 import { z } from "zod";
@@ -19,6 +20,8 @@ import {
   linkPreviewOut,
   messageData,
   messageOut,
+  messageVersionData,
+  messageVersionOut,
   metadataIn,
   text,
   UNTRUSTED,
@@ -132,29 +135,38 @@ export function registerMessageTools(server: McpServer, chat: ChatServer): void 
           .boolean()
           .optional()
           .describe("Gives the message no preview of its first https link."),
+        custom_type: z
+          .string()
+          .min(specNumber("CustomType", "minLength"))
+          .max(specNumber("CustomType", "maxLength"))
+          .regex(specPattern("CustomType"))
+          .optional()
+          .describe(
+            "What the message is in the app, such as flight_options. With it, a message may have no text or attachments when metadata is not empty: the metadata is its content.",
+          ),
         metadata: metadataIn.optional(),
       },
       outputSchema: { message: messageOut, created: z.boolean() },
       annotations: { ...WRITE, idempotentHint: true },
     },
     async (a) => {
-      const body = content(a.text, a.attachments);
+      const body = content(a.text, a.attachments, a.custom_type, a.metadata);
       if (!body)
         return failLocal(
           "invalid_request",
-          "A message needs text, attachments or both.",
-          "Pass text, attachments or both.",
+          "A message needs text, attachments or both, or a custom_type with metadata.",
+          "Pass text, attachments or both, or custom_type with non-empty metadata.",
         );
       try {
         const { created, ...m } = await chat.messages.send(a.conversation_id, {
           senderId: a.sender_id,
+          metadata: a.metadata,
           ...body,
           clientMessageId: a.client_message_id,
           parentMessageId: a.parent_message_id,
           mentionedUserIds: a.mentioned_user_ids,
           mentionAll: a.mention_all,
           skipLinkPreview: a.skip_link_preview,
-          metadata: a.metadata,
         });
         const state = created ? "new" : "retry of a stored message";
         return ok(`Message ${m.id} is seq ${m.seq} in ${m.conversationId} (${state}).`, {
@@ -182,7 +194,9 @@ export function registerMessageTools(server: McpServer, chat: ChatServer): void 
           .describe("The message to edit."),
         text: text(MAX_EDIT_TEXT)
           .optional()
-          .describe(`The new text, 1 to ${MAX_EDIT_TEXT} characters.`),
+          .describe(
+            `The new text: 1 to 4000 characters for a person's message, to ${MAX_EDIT_TEXT} for an agent's.`,
+          ),
         metadata: metadataIn.optional().describe("The new metadata; replaces the old one whole."),
       },
       outputSchema: { message: messageOut },
@@ -364,6 +378,32 @@ export function registerMessageTools(server: McpServer, chat: ChatServer): void 
       }
     },
   );
+  server.registerTool(
+    "messages_list_versions",
+    {
+      title: "Read a message's earlier versions",
+      description: `Returns what a message said before each edit and before its delete, oldest first, kept while the environment's message_versions_days is above 0 (Pro and up), each for that many days. Use it to check what a moderation or report flow can review. Empty when versions are off or have expired; the current content is in messages_list. Example: {conversation_id: 'cnv_...', message_id: 'msg_...'}. ${UNTRUSTED}`,
+      inputSchema: {
+        conversation_id: conversationId,
+        message_id: z
+          .string()
+          .regex(specParameterPattern("MessageId"))
+          .describe("The message, deleted or not."),
+      },
+      outputSchema: { versions: z.array(messageVersionOut) },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    },
+    async (a) => {
+      try {
+        const versions = await chat.messages.versions(a.conversation_id, a.message_id);
+        return ok(`${versions.length} earlier versions.`, {
+          versions: versions.map(messageVersionData),
+        });
+      } catch (err) {
+        return fromChatError(err);
+      }
+    },
+  );
 }
 
 type AttachmentArg =
@@ -373,10 +413,15 @@ type AttachmentArg =
     }
   | { url: string; content_type: string; size_bytes: number };
 
-/** The message's content, or null when it has neither text nor attachments. */
+/**
+ * The message's content, or null when it has neither text nor attachments, nor a custom
+ * type with metadata to carry its content.
+ */
 function content(
   text: string | undefined,
   attachments: AttachmentArg[] | undefined,
+  customType?: string,
+  metadata?: Record<string, unknown>,
 ): MessageContent<UploadedAttachmentInput> | null {
   const files = (attachments ?? []).map(
     (x): UploadedAttachmentInput =>
@@ -393,7 +438,11 @@ function content(
           }
         : { url: x.url, contentType: x.content_type, sizeBytes: x.size_bytes },
   );
+  const custom = customType === undefined ? {} : { customType };
   const [first, ...rest] = files;
-  if (first) return { text, attachments: [first, ...rest] };
-  return text === undefined ? null : { text };
+  if (first) return { text, attachments: [first, ...rest], ...custom };
+  if (text !== undefined) return { text, ...custom };
+  if (customType === undefined || metadata === undefined || Object.keys(metadata).length === 0)
+    return null;
+  return { customType, metadata };
 }

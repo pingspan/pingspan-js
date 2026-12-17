@@ -1,6 +1,6 @@
 {
   "name": "@pingspan/nestjs",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "NestJS module for PingSpan: the server SDK as an injectable provider.",
   "keywords": [
     "pingspan",

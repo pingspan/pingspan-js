@@ -77,6 +77,7 @@ test("a reply reads its parent's summary; an unavailable one keeps only its id",
     version: 3,
     senderId: "u_bob",
     type: "text",
+    customType: null,
     text: "the parent",
     attachments: [],
     createdAt: "2026-12-12T10:00:00Z",
@@ -201,7 +202,10 @@ test("a reply shows its parent as the list holds it, kept current by the parent'
   assert.equal(state.get().messages, rows);
 
   // Deleted, it is quoted as deleted.
-  h.emit("message.deleted", msg(1, { version: 6, text: null, deletedAt: "2026-12-12T11:00:00Z" } as Partial<Msg>));
+  h.emit(
+    "message.deleted",
+    msg(1, { version: 6, text: null, deletedAt: "2026-12-12T11:00:00Z" } as Partial<Msg>),
+  );
   const deleted = quoteShown(state, "m2");
   assert.equal(deleted?.unavailable === false && deleted.deletedAt, "2026-12-12T11:00:00Z");
   assert.equal(deleted?.unavailable === false && deleted.text, null);
@@ -212,13 +216,19 @@ test("a reply to a message the list does not hold shows the newest quote the han
   const h = handle([replyMsg(900, 1, 1)], quotes);
   const state = open(h);
   await state.start();
-  assert.equal(quoteShown(state, "m900")?.unavailable === false && quoteShown(state, "m900")?.version, 1);
+  assert.equal(
+    quoteShown(state, "m900")?.unavailable === false && quoteShown(state, "m900")?.version,
+    1,
+  );
 
   // An older quote changes nothing; a newer one, announced by quote.updated, shows.
   quotes.set("m1", { ...(replyMsg(0, 1, 0).parent as MessageParent) });
   h.emit("quote.updated", quotes.get("m1"));
   const shown = state.get().messages;
-  assert.equal(quoteShown(state, "m900")?.unavailable === false && quoteShown(state, "m900")?.version, 1);
+  assert.equal(
+    quoteShown(state, "m900")?.unavailable === false && quoteShown(state, "m900")?.version,
+    1,
+  );
 
   quotes.set("m1", replyMsg(0, 1, 7, "edited far back").parent as MessageParent);
   h.emit("quote.updated", quotes.get("m1"));
@@ -245,10 +255,16 @@ test("a queued reply shows the parent the list holds, and the parent's changes",
   const state = open(h);
   await state.start();
   await flush();
-  assert.equal(quoteShown(state, "c-local")?.unavailable === false && quoteShown(state, "c-local")?.text, "hello 1");
+  assert.equal(
+    quoteShown(state, "c-local")?.unavailable === false && quoteShown(state, "c-local")?.text,
+    "hello 1",
+  );
 
   h.emit("message.updated", msg(1, { version: 3, text: "edited" }));
-  assert.equal(quoteShown(state, "c-local")?.unavailable === false && quoteShown(state, "c-local")?.text, "edited");
+  assert.equal(
+    quoteShown(state, "c-local")?.unavailable === false && quoteShown(state, "c-local")?.text,
+    "edited",
+  );
 });
 
 const requests: string[] = [];

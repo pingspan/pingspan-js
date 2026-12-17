@@ -23,6 +23,11 @@ type S = components["schemas"];
 
 /** How far a request's timestamp may be from your clock, either way. */
 const TOLERANCE_SECONDS = 300;
+/**
+ * The most signatures a request is checked against. PingSpan signs with one secret, two
+ * while one is rotated; more is not a request from PingSpan.
+ */
+const MAX_SIGNATURES = 5;
 const SECRET_PREFIX = "whsec_";
 
 /** A request whose signature, timestamp or body does not hold up. Answer it with 401. */
@@ -33,8 +38,15 @@ export class WebhookVerificationError extends ChatError {
   }
 }
 
-/** Request headers in any common shape: fetch Headers, or Node's IncomingHttpHeaders. */
-export type WebhookHeaders = Headers | Record<string, string | string[] | undefined>;
+/**
+ * Request headers in any common shape: fetch Headers (from any realm or polyfill: anything
+ * with a `get` method), or a plain object such as Node's IncomingHttpHeaders, whose names
+ * may have any case.
+ */
+export type WebhookHeaders =
+  | Headers
+  | { get(name: string): string | null }
+  | Record<string, string | string[] | undefined>;
 
 export interface VerifyOptions {
   /** The current Unix time in seconds; defaults to the system clock. */
@@ -62,26 +74,44 @@ export async function verifyWebhook(
   opts: VerifyOptions = {},
 ): Promise<unknown> {
   const signed = signedHeaders(headers, opts);
+  const candidates = signed.signatures.split(" ").filter((c) => c !== "");
+  // Each candidate costs only a compare, but a header of thousands is no request of ours.
+  if (candidates.length > MAX_SIGNATURES)
+    throw new WebhookVerificationError(
+      `The webhook-signature header has ${candidates.length} signatures; PingSpan sends at most ${MAX_SIGNATURES}.`,
+    );
   const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
   const key = await crypto.subtle.importKey(
     "raw",
     secretBytes(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
-    ["verify"],
+    ["sign"],
   );
   const prefix = new TextEncoder().encode(`${signed.id}.${signed.timestamp}.`);
   const content = new Uint8Array(prefix.length + bytes.length);
   content.set(prefix);
   content.set(bytes, prefix.length);
-  for (const candidate of signed.signatures.split(" ")) {
+  // One HMAC over the body, however many candidates: the body may be megabytes.
+  const expected = new Uint8Array(await crypto.subtle.sign("HMAC", key, content));
+  let matched = false;
+  for (const candidate of candidates) {
     const [version, signature] = candidate.split(",", 2);
     if (version !== "v1" || !signature) continue;
     const mac = base64Bytes(signature);
-    // subtle.verify compares in constant time.
-    if (mac && (await crypto.subtle.verify("HMAC", key, mac, content))) return parse(bytes);
+    // Every candidate is compared, so the time says nothing of which one matched.
+    if (mac && constantTimeEqual(mac, expected)) matched = true;
   }
+  if (matched) return parse(bytes);
   throw new WebhookVerificationError("No webhook signature matches this secret.");
+}
+
+/** Whether a and b hold the same bytes, in a time that depends only on their lengths. */
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
 }
 
 /** The signature headers, checked for presence and a timestamp within the tolerance. */
@@ -279,6 +309,27 @@ export interface AttachmentReleasedEvent {
 }
 
 /**
+ * The time to keep a deleted message's Cloudflare Images or Stream files changed after its
+ * `attachment.released`, while the environment keeps a deleted message's files
+ * (`deletedMessageFilesDays`): a report holds them until the later `heldUntil`, or they
+ * went sooner and `heldUntil` is null, so you can delete them now.
+ */
+export interface AttachmentHeldEvent {
+  id: string;
+  type: "attachment.held";
+  createdAt: string;
+  data: {
+    conversationId: string;
+    messageId: string;
+    attachments: {
+      storage: S["AttachmentHeldEvent"]["data"]["attachments"][number]["storage"];
+      key: string;
+      heldUntil: string | null;
+    }[];
+  };
+}
+
+/**
  * A member opened a new window on a file with a view policy: their first open
  * or a later one. A retry while their links are valid sends nothing.
  */
@@ -317,6 +368,18 @@ export interface AttachmentClosedEvent {
 }
 
 /**
+ * A member stopped an agent's streamed reply, or your server did, or the agent was taken out
+ * of the conversation: stop the model that writes it. `message` is the reply as
+ * stored, with the text it held; `stoppedBy` is the member who stopped it, or null.
+ */
+export interface MessageStreamStoppedEvent {
+  id: string;
+  type: "message.stream_stopped";
+  createdAt: string;
+  data: { replyId: string; message: Message; stoppedBy: string | null };
+}
+
+/**
  * An event delivered to your webhook endpoint. `id` is the same on every attempt of one
  * event, so use it to drop duplicates.
  */
@@ -337,8 +400,10 @@ export type WebhookEvent =
   | PushProviderFailingEvent
   | StorageFailingEvent
   | AttachmentReleasedEvent
+  | AttachmentHeldEvent
   | AttachmentOpenedEvent
-  | AttachmentClosedEvent;
+  | AttachmentClosedEvent
+  | MessageStreamStoppedEvent;
 
 /**
  * Verifies an event delivered to your webhook endpoint, as `verifyWebhook` does, and
@@ -381,6 +446,17 @@ export function toWebhookEvent(p: unknown): WebhookEvent | null {
       type: p.type,
       createdAt: p.created_at,
       data: { message: toMessage(p.data.message), deletedBy: p.data.deleted_by },
+    };
+  if (isEvent<S["MessageStreamStoppedEvent"]>(p, "message.stream_stopped"))
+    return {
+      id: p.id,
+      type: p.type,
+      createdAt: p.created_at,
+      data: {
+        replyId: p.data.reply_id,
+        message: toMessage(p.data.message),
+        stoppedBy: p.data.stopped_by,
+      },
     };
   if (isEvent<S["ReportCreatedEvent"]>(p, "report.created"))
     return {
@@ -464,6 +540,21 @@ export function toWebhookEvent(p: unknown): WebhookEvent | null {
         })),
       },
     };
+  if (isEvent<S["AttachmentHeldEvent"]>(p, "attachment.held"))
+    return {
+      id: p.id,
+      type: p.type,
+      createdAt: p.created_at,
+      data: {
+        conversationId: p.data.conversation_id,
+        messageId: p.data.message_id,
+        attachments: p.data.attachments.map((a) => ({
+          storage: a.storage,
+          key: a.key,
+          heldUntil: a.held_until,
+        })),
+      },
+    };
   if (isEvent<S["AttachmentOpenedEvent"]>(p, "attachment.opened"))
     return {
       id: p.id,
@@ -512,8 +603,12 @@ export function toWebhookEvent(p: unknown): WebhookEvent | null {
   return null;
 }
 
-/** Every event type toWebhookEvent types; the Record keeps it in step with WebhookEvent. */
-const knownEventTypes: Record<WebhookEvent["type"], true> = {
+/**
+ * Every event type toWebhookEvent types. Keyed by the spec's WebhookEventType, so a type the
+ * spec adds fails the type check until this SDK types it too, and `satisfies` keeps it in
+ * step with WebhookEvent.
+ */
+const knownEventTypes = {
   "message.created": true,
   "message.updated": true,
   "message.deleted": true,
@@ -530,9 +625,11 @@ const knownEventTypes: Record<WebhookEvent["type"], true> = {
   "push_provider.failing": true,
   "storage.failing": true,
   "attachment.released": true,
+  "attachment.held": true,
   "attachment.opened": true,
   "attachment.closed": true,
-};
+  "message.stream_stopped": true,
+} as const satisfies Record<S["WebhookEventType"], true> & Record<WebhookEvent["type"], true>;
 
 function isEvent<E extends { type: string }>(p: unknown, type: E["type"]): p is E {
   return (
@@ -556,7 +653,9 @@ export interface BeforeSendEvent {
     id: string | null;
     clientMessageId: string;
     type: S["BeforeSendEvent"]["data"]["message"]["type"];
-    /** null when the message has attachments only. */
+    /** The message's `customType`, or null. A rewrite keeps it. */
+    customType: string | null;
+    /** null when the message has attachments only, or is a custom message with only metadata. */
     text: string | null;
     attachments: Attachment[];
     /** The id of the message this one replies to, or null. */
@@ -586,13 +685,16 @@ export type BeforeSendDecision = S["BeforeSendDecision"];
 /**
  * A fetch handler for your pre-send hook: it verifies the request, calls `decide` with
  * the draft and answers its decision. Answer within the hook's timeout_ms; a late or
- * failed answer applies the hook's fail mode.
+ * failed answer applies the hook's fail mode. A reject's reason is cut to the 256 code
+ * points PingSpan reads, and an empty one is left out.
  */
 export function beforeSendHandler(
   secret: string,
   decide: (event: BeforeSendEvent) => BeforeSendDecision | Promise<BeforeSendDecision>,
 ): (request: Request) => Promise<Response> {
-  return hookHandler(secret, toBeforeSendEvent, decide);
+  return hookHandler(secret, toBeforeSendEvent, async (event) =>
+    readableDecision(await decide(event)),
+  );
 }
 
 /**
@@ -611,15 +713,15 @@ export function beforeDeleteHandler(
 }
 
 /**
- * A reject PingSpan can read. A reason outside 1 to 256 code points does not match
- * BeforeDeleteDecision, so the hook's fail mode would apply, and an open one would let the
- * refused delete go ahead.
+ * A reject PingSpan can read. A reason over 256 code points does not match the hook's
+ * decision schema, nor does an empty one a delete's, so the hook's fail mode would apply,
+ * and an open one would let the refused message or delete through.
  */
-function readableDecision(decision: BeforeDeleteDecision): BeforeDeleteDecision {
+function readableDecision<D extends BeforeSendDecision | BeforeDeleteDecision>(decision: D): D {
   if (decision.action !== "reject") return decision;
   const reason =
     typeof decision.reason === "string" ? Array.from(decision.reason).slice(0, 256).join("") : "";
-  return reason ? { action: "reject", reason } : { action: "reject" };
+  return reason ? { ...decision, reason } : { ...decision, reason: undefined };
 }
 
 function hookHandler<E, D>(
@@ -670,6 +772,8 @@ export function toBeforeSendEvent(payload: unknown): BeforeSendEvent | null {
       id: data.message.id,
       clientMessageId: data.message.client_message_id,
       type: data.message.type,
+      // A hook body from a server before custom types has no `custom_type`.
+      customType: data.message.custom_type ?? null,
       text: data.message.text,
       attachments: data.message.attachments.map(toAttachment),
       parentMessageId: data.message.parent_message_id,
@@ -745,10 +849,22 @@ function toDeleteActor(a: S["DeleteActor"]): DeleteActor {
   return { type: "unknown", sentAs: String(a.type) };
 }
 
+/**
+ * A header's value, by its lowercase name. Any object with a `get` method is read as fetch
+ * Headers, also one from another realm or polyfill; a plain object is searched without
+ * regard to case, as an API gateway event keeps the sender's capitals.
+ */
 function header(headers: WebhookHeaders, name: string): string | undefined {
-  if (headers instanceof Headers) return headers.get(name) ?? undefined;
-  const value = headers[name];
+  if (isFetchHeaders(headers)) return headers.get(name) ?? undefined;
+  const key = Object.hasOwn(headers, name)
+    ? name
+    : Object.keys(headers).find((k) => k.toLowerCase() === name);
+  const value = key === undefined ? undefined : headers[key];
   return Array.isArray(value) ? value[0] : value;
+}
+
+function isFetchHeaders(headers: WebhookHeaders): headers is { get(name: string): string | null } {
+  return typeof headers.get === "function";
 }
 
 /**

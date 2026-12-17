@@ -28,12 +28,17 @@ test("a reaction made offline is pending at once, and leaves when discarded", as
   const handle = client.conversation("cnv_1");
   const pending: PendingReaction[] = [];
   const unsent: PendingReaction[] = [];
-  handle.on("reaction.pending", (r) => pending.push(r));
+  const shown = new Promise<void>((resolve) =>
+    handle.on("reaction.pending", (r) => {
+      pending.push(r);
+      resolve();
+    }),
+  );
   handle.on("reaction.unsent", (r) => unsent.push(r));
 
   const reacted = handle.react("m1", "heart");
   reacted.catch(() => undefined);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await shown;
   assert.equal(pending.length, 1);
   assert.deepEqual(
     { ...pending[0], writeId: undefined, createdAt: undefined },
@@ -60,9 +65,10 @@ test("a reaction made offline is pending at once, and leaves when discarded", as
 test("a queued edit carries a UUIDv4 Idempotency-Key", async () => {
   const client = new ChatClient({ token: tokenFor("ana") });
   const handle = client.conversation("cnv_1");
+  const queued = new Promise((resolve) => handle.on("edit.pending", resolve));
   const edited = handle.edit("m1", { text: "hi" });
   edited.catch(() => undefined);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await queued;
   const [write] = await handle.writes();
   assert.equal(write?.kind, "edit");
   assert.match(write?.kind === "edit" ? write.idempotencyKey : "", /^[0-9a-f]{8}-[0-9a-f]{4}-4/);

@@ -36,7 +36,11 @@ test("the key goes over plain http only to a local host", () => {
     "not a url",
   ];
   for (const url of refused)
-    assert.throws(() => loadConfig({ PINGSPAN_API_KEY: KEY, PINGSPAN_API_URL: url }), ConfigError, url);
+    assert.throws(
+      () => loadConfig({ PINGSPAN_API_KEY: KEY, PINGSPAN_API_URL: url }),
+      ConfigError,
+      url,
+    );
 });
 
 test("the API URL defaults to the local stack", () => {
@@ -47,6 +51,8 @@ test("every problem is reported at once", () => {
   assert.throws(
     () => loadConfig({ PINGSPAN_API_KEY: "sk_live_x", PINGSPAN_API_URL: "http://api.example.com" }),
     (err: unknown) =>
-      err instanceof ConfigError && /secret test key/.test(err.message) && /https:\/\//.test(err.message),
+      err instanceof ConfigError &&
+      /secret test key/.test(err.message) &&
+      /https:\/\//.test(err.message),
   );
 });

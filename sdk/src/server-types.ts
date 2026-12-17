@@ -96,6 +96,7 @@ export const toUserExportPage = (p: S["UserExportPage"]): UserExportPage => ({
 
 export const toUser = (u: WireUser): User => ({
   id: u.id,
+  kind: u.kind,
   name: u.name,
   imageUrl: u.image_url,
   metadata: u.metadata,
@@ -182,6 +183,7 @@ export const toEnvironment = (e: S["Environment"]): Environment => ({
   viewPolicyReportDays: e.view_policy_report_days,
   mediaFilesRequireOwner: e.media_files_require_owner,
   messageVersionsDays: e.message_versions_days,
+  deletedMessageFilesDays: e.deleted_message_files_days,
   sendLimitPerMinute: e.send_limit_per_minute,
   sendLimitPerDay: e.send_limit_per_day,
   sendsPaused: e.sends_paused,

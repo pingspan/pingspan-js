@@ -5,6 +5,7 @@ import { ChatError } from "./errors.js";
 import type { components } from "./gen/openapi.js";
 import {
   aborted,
+  apiPath,
   type HttpOptions,
   type ObjectBody,
   putObject,
@@ -110,7 +111,7 @@ export async function completeFile(
   const { data } = await request<S["File"]>(
     http,
     "POST",
-    `/files/${encodeURIComponent(fileId)}/complete`,
+    apiPath`/files/${fileId}/complete`,
     undefined,
     // The Edge API waits up to 30 s for an image's preview.
     { ...policy, minTimeoutMs: 35_000 },
@@ -140,20 +141,28 @@ export async function uploadFile(http: HttpOptions, input: UploadInput): Promise
       ? read.slice(0, read.size, contentType)
       : read;
   const sizeBytes = body instanceof Blob ? body.size : body.byteLength;
+  const signal = input.signal;
   // Aborted before the file is declared, nothing is created.
-  if (input.signal?.aborted) throw aborted();
-  const created = await createFile(http, { name, contentType, sizeBytes }, generatedKey());
-  await putObject(created.upload.url, created.upload.headers, body, {
-    onProgress: input.onProgress,
-    signal: input.signal,
-  });
-  if (input.signal?.aborted) throw aborted();
-  return completeFile(http, created.id, generatedKey());
+  if (signal?.aborted) throw aborted();
+  try {
+    const created = await createFile(http, { name, contentType, sizeBytes }, generatedKey(signal));
+    await putObject(created.upload.url, created.upload.headers, body, {
+      onProgress: input.onProgress,
+      signal,
+    });
+    if (signal?.aborted) throw aborted();
+    return await completeFile(http, created.id, generatedKey(signal));
+  } catch (e) {
+    // A request the abort cancelled fails as the upload's abort; the file left unready
+    // expires.
+    throw signal?.aborted && e instanceof ChatError && e.code === "aborted" ? aborted() : e;
+  }
 }
 
-const generatedKey = (): RequestPolicy => ({
+const generatedKey = (signal?: AbortSignal): RequestPolicy => ({
   headers: { "Idempotency-Key": uuidv4() },
   keyGenerated: true,
+  signal,
 });
 
 const isUri = (f: UploadInput["file"]): f is { uri: string } =>

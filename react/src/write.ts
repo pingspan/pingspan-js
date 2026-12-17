@@ -3,6 +3,7 @@
 // its progress shows on the message itself (`status`), not on the hook.
 
 import {
+  type ChatClient,
   ChatError,
   type ConversationHandle,
   type Message,
@@ -38,6 +39,7 @@ type WriteHandle = Pick<
   | "decline"
   | "typing"
   | "stopTyping"
+  | "stopReply"
 >;
 
 const NO_USER_HANDLE: WriteHandle = {
@@ -57,25 +59,46 @@ const NO_USER_HANDLE: WriteHandle = {
   decline: noUser,
   typing: () => {},
   stopTyping: () => {},
+  stopReply: noUser,
 };
 
 /**
  * The conversation's handle, looked up at call time so the function never goes stale; one
  * that rejects every write while the provider has no user.
  */
-function useHandle(conversationId: string): () => WriteHandle {
+function useHandle(conversationId: string) {
+  const latest = useLatestClient();
+  return useCallback(
+    <R>(write: (h: WriteHandle) => R, keep = false): R => {
+      const current = latest.current;
+      if (current === null) return write(NO_USER_HANDLE);
+      // Released once the write settles: a conversation written to but never shown is freed
+      // then, and one a component shows stays (release() frees only a handle no use holds).
+      // A typing start keeps it until the stop, which a release would send.
+      const h = current.conversation(conversationId);
+      const r = write(h);
+      const free = () => h.release();
+      if (r instanceof Promise) r.then(free, free);
+      else if (!keep) free();
+      return r;
+    },
+    [latest, conversationId],
+  );
+}
+
+/**
+ * The provider's client, read at call time. Only writes a ref: the provider's client
+ * changes with its user, and a write function keeps its identity, so it reads the
+ * client it calls at call time. One kept from before a user switch then writes as the
+ * current user, never the replaced client.
+ */
+function useLatestClient(): { readonly current: ChatClient | null } {
   const client = useClientOrNull();
-  // Only writes a ref: the provider's client changes with its user, and a write function
-  // keeps its identity, so it reads the client it calls at call time. One kept
-  // from before a user switch then writes as the current user, never the replaced client.
   const latest = useRef(client);
   useLayoutEffect(() => {
     latest.current = client;
   }, [client]);
-  return useCallback(() => {
-    const current = latest.current;
-    return current === null ? NO_USER_HANDLE : current.conversation(conversationId);
-  }, [conversationId]);
+  return latest;
 }
 
 type Send = ConversationHandle["send"];
@@ -86,7 +109,7 @@ type Send = ConversationHandle["send"];
  */
 export function useSendMessage(conversationId: string): Send {
   const handle = useHandle(conversationId);
-  return useCallback<Send>((m) => handle().send(m), [handle]);
+  return useCallback<Send>((m) => handle((h) => h.send(m)), [handle]);
 }
 
 type Edit = ConversationHandle["edit"];
@@ -94,7 +117,7 @@ type Edit = ConversationHandle["edit"];
 /** Edits a message by its id, or a queued send by `{ clientMessageId }`. */
 export function useEditMessage(conversationId: string): Edit {
   const handle = useHandle(conversationId);
-  return useCallback<Edit>((message, edit) => handle().edit(message, edit), [handle]);
+  return useCallback<Edit>((message, edit) => handle((h) => h.edit(message, edit)), [handle]);
 }
 
 /** Deletes a message for everyone, or drops a queued send by `{ clientMessageId }`. */
@@ -104,23 +127,40 @@ export function useDeleteMessage(
   const handle = useHandle(conversationId);
   return useCallback(
     (message: MessageRef) =>
-      typeof message === "string" ? handle().delete(message) : handle().delete(message),
+      typeof message === "string"
+        ? handle((h) => h.delete(message))
+        : handle((h) => h.delete(message)),
     [handle],
   );
 }
 
 type Reaction = ConversationHandle["react"];
 
+type StopReply = ConversationHandle["stopReply"];
+
+/**
+ * Stops an AI reply still streaming, by its message or id, as a Stop button does: it ends
+ * with the text so far, and resolves with the stored message. Unlike other
+ * writes it is not queued, since a stop is about now: it fails when the request does.
+ */
+export function useStopReply(conversationId: string): StopReply {
+  const handle = useHandle(conversationId);
+  return useCallback<StopReply>((message) => handle((h) => h.stopReply(message)), [handle]);
+}
+
 /** Adds the user's reaction, a short name your app defines, to a message. */
 export function useAddReaction(conversationId: string): Reaction {
   const handle = useHandle(conversationId);
-  return useCallback<Reaction>((message, kind) => handle().react(message, kind), [handle]);
+  return useCallback<Reaction>((message, kind) => handle((h) => h.react(message, kind)), [handle]);
 }
 
 /** Removes the user's reaction from a message. */
 export function useRemoveReaction(conversationId: string): Reaction {
   const handle = useHandle(conversationId);
-  return useCallback<Reaction>((message, kind) => handle().unreact(message, kind), [handle]);
+  return useCallback<Reaction>(
+    (message, kind) => handle((h) => h.unreact(message, kind)),
+    [handle],
+  );
 }
 
 /**
@@ -131,7 +171,10 @@ export function useRemoveLinkPreview(
   conversationId: string,
 ): (messageId: string) => Promise<Message> {
   const handle = useHandle(conversationId);
-  return useCallback((messageId: string) => handle().removeLinkPreview(messageId), [handle]);
+  return useCallback(
+    (messageId: string) => handle((h) => h.removeLinkPreview(messageId)),
+    [handle],
+  );
 }
 
 /**
@@ -147,7 +190,8 @@ export function useOpenAttachment(
 ): (messageId: string, attachmentId: string) => Promise<OpenedAttachment> {
   const handle = useHandle(conversationId);
   return useCallback(
-    (messageId: string, attachmentId: string) => handle().openAttachment(messageId, attachmentId),
+    (messageId: string, attachmentId: string) =>
+      handle((h) => h.openAttachment(messageId, attachmentId)),
     [handle],
   );
 }
@@ -166,7 +210,8 @@ type CloseAttachment = ConversationHandle["closeAttachment"];
 export function useCloseAttachment(conversationId: string): CloseAttachment {
   const handle = useHandle(conversationId);
   return useCallback<CloseAttachment>(
-    (messageId, attachmentId, opts) => handle().closeAttachment(messageId, attachmentId, opts),
+    (messageId, attachmentId, opts) =>
+      handle((h) => h.closeAttachment(messageId, attachmentId, opts)),
     [handle],
   );
 }
@@ -179,7 +224,7 @@ type MarkRead = ConversationHandle["markRead"];
  */
 export function useMarkRead(conversationId: string): MarkRead {
   const handle = useHandle(conversationId);
-  return useCallback<MarkRead>((seq) => handle().markRead(seq), [handle]);
+  return useCallback<MarkRead>((seq) => handle((h) => h.markRead(seq)), [handle]);
 }
 
 type MarkUnread = ConversationHandle["markUnread"];
@@ -191,7 +236,24 @@ type MarkUnread = ConversationHandle["markUnread"];
  */
 export function useMarkUnread(conversationId: string): MarkUnread {
   const handle = useHandle(conversationId);
-  return useCallback<MarkUnread>((seq) => handle().markUnread(seq), [handle]);
+  return useCallback<MarkUnread>((seq) => handle((h) => h.markUnread(seq)), [handle]);
+}
+
+type MarkAllRead = ChatClient["markAllRead"];
+
+/**
+ * Marks every conversation read for the user in one request, as a "Mark all read" button
+ * does, and resolves with the unread totals after it. Queued while offline, and shown at
+ * once by `useInbox`, `useUnreadCount` and `useUnreadCounts` for the conversations the
+ * inbox holds (the totals take the server's answer when it comes); the other members get
+ * the read receipts shortly after.
+ */
+export function useMarkAllRead(): MarkAllRead {
+  const latest = useLatestClient();
+  return useCallback<MarkAllRead>(() => {
+    const current = latest.current;
+    return current === null ? noUser() : current.markAllRead();
+  }, [latest]);
 }
 
 /** `start` on each keystroke, `stop` on send or when the field is cleared. */
@@ -207,7 +269,10 @@ export interface TypingSignal {
 export function useTypingSignal(conversationId: string): TypingSignal {
   const handle = useHandle(conversationId);
   return useMemo(
-    () => ({ start: () => handle().typing(), stop: () => handle().stopTyping() }),
+    () => ({
+      start: () => handle((h) => h.typing(), true),
+      stop: () => handle((h) => h.stopTyping()),
+    }),
     [handle],
   );
 }
@@ -215,13 +280,13 @@ export function useTypingSignal(conversationId: string): TypingSignal {
 /** Queues a failed write again by its id (a send's `clientMessageId`). */
 export function useRetryWrite(conversationId: string): (writeId: string) => Promise<boolean> {
   const handle = useHandle(conversationId);
-  return useCallback((writeId: string) => handle().retry(writeId), [handle]);
+  return useCallback((writeId: string) => handle((h) => h.retry(writeId)), [handle]);
 }
 
 /** Drops a queued or failed write by its id; a dropped send leaves the list. */
 export function useDiscardWrite(conversationId: string): (writeId: string) => Promise<boolean> {
   const handle = useHandle(conversationId);
-  return useCallback((writeId: string) => handle().discard(writeId), [handle]);
+  return useCallback((writeId: string) => handle((h) => h.discard(writeId)), [handle]);
 }
 
 type Answer = ConversationHandle["accept"];
@@ -233,7 +298,7 @@ type Answer = ConversationHandle["accept"];
  */
 export function useAcceptRequest(conversationId: string): Answer {
   const handle = useHandle(conversationId);
-  return useCallback(() => handle().accept(), [handle]);
+  return useCallback(() => handle((h) => h.accept()), [handle]);
 }
 
 /**
@@ -242,7 +307,7 @@ export function useAcceptRequest(conversationId: string): Answer {
  */
 export function useDeclineRequest(conversationId: string): Answer {
   const handle = useHandle(conversationId);
-  return useCallback(() => handle().decline(), [handle]);
+  return useCallback(() => handle((h) => h.decline()), [handle]);
 }
 
 /**

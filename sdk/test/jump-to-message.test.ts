@@ -88,7 +88,10 @@ test("from the window, loadOlder and loadNewer scroll both ways and reach the ne
   assert.deepEqual(h.asked.slice(-1), ["after 7"]);
   assert.equal(state.get().atLatest, true);
   assert.equal(state.get().hasNewer, false);
-  assert.deepEqual(seqs(state), range(1, 20).map((m) => m.seq));
+  assert.deepEqual(
+    seqs(state),
+    range(1, 20).map((m) => m.seq),
+  );
 });
 
 test("messages that arrive while the list is away wait until it is back at the newest", async () => {
@@ -105,7 +108,10 @@ test("messages that arrive while the list is away wait until it is back at the n
   assert.equal(s.atLatest, true);
   assert.equal(s.hasNewer, false);
   // The newest messages' block as it was before the jump, and the one that came.
-  assert.deepEqual(seqs(state), range(91, 101).map((m) => m.seq));
+  assert.deepEqual(
+    seqs(state),
+    range(91, 101).map((m) => m.seq),
+  );
   assert.equal(s.hasOlder, true);
 });
 
@@ -228,7 +234,10 @@ test("a window that joins the newest messages keeps their hasOlder when they sta
   assert.equal(state.get().hasOlder, false);
   await state.jumpTo(50);
   assert.equal(state.get().atLatest, true);
-  assert.deepEqual(seqs(state), range(1, 12).map((m) => m.seq));
+  assert.deepEqual(
+    seqs(state),
+    range(1, 12).map((m) => m.seq),
+  );
   assert.equal(state.get().hasOlder, false);
 });
 
@@ -338,4 +347,35 @@ test("loadAround reads the window in one request, with hasOlder and hasNewer", a
   await c.conversation("cnv_1").loadAround(5);
   assert.deepEqual(requests, ["/v1/conversations/cnv_1/messages?around_seq=5&limit=50"]);
   await c.signOut();
+});
+
+test("a jump past the newest held message keeps the messages in between reachable", async () => {
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
+  const h = {
+    ...events(),
+    ...quiet,
+    // The list read up to 10 before the app went to the background; 40 exist now.
+    load: async () => range(1, 10),
+    loadBefore: async () => ({ data: [], hasMore: false }),
+    loadAfter: async (seq: number) => ({ data: range(seq + 1, 40), hasMore: false }),
+    loadAround: async () => ({ data: range(28, 32), hasOlder: true, hasNewer: true }),
+  };
+  const state = open(h);
+  await state.start();
+  await state.jumpTo("m30");
+  await flush();
+  const seqs = () => state.get().messages.map((r) => (r.kind === "stored" ? r.message.seq : r.key));
+  // The window does not join 1..10: 11..27 and 33..40 were never read.
+  assert.deepEqual(seqs(), [28, 29, 30, 31, 32]);
+  assert.equal(state.get().atLatest, false);
+  assert.equal(state.get().hasNewer, true);
+  // Reading newer reaches the end, and the list holds no hole below it.
+  await state.loadNewer();
+  assert.deepEqual(
+    seqs(),
+    range(28, 40).map((m) => m.seq),
+  );
+  assert.equal(state.get().atLatest, true);
+  assert.equal(state.get().hasOlder, true);
 });

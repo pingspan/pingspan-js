@@ -17,23 +17,28 @@
 //  - on close code 4001 (token_expired, or token_revoked when the signing key was deleted),
 //    reconnect with a new token from the token function, or stop and report it when the
 //    token is a fixed string,
-//  - on close code 4003 user_deactivated, environment_deleted or environment_clearing,
-//    stop and report it: no token renews it.
+//  - on close code 4003 user_deactivated, agent_user, environment_deleted or
+//    environment_clearing, stop and report it: no token renews it.
 
+import { Composer } from "./composer.js";
 import { ConversationState } from "./conversation-state.js";
-import { ChatError, SecretKeyInClientError } from "./errors.js";
+import { ChatError, isServerCredential, SecretKeyInClientError } from "./errors.js";
 import type { components } from "./gen/openapi.js";
 import {
-  backoff,
+  apiPath,
   backoffMs,
   type HttpOptions,
+  LOCAL_API_URL,
   MAX_BACKOFF_MS,
   type RequestPolicy,
   request,
 } from "./http.js";
 import { Inbox, type WireInboxUpdate } from "./inbox.js";
+import { ownOf } from "./inbox-marks.js";
 import { isOwnWrite, type OwnWrite, toLocal } from "./inbox-writes.js";
 import { LinkPreviews, lookupUrl } from "./link-previews.js";
+import { notify } from "./listeners.js";
+import { LiveReplies } from "./live-replies.js";
 import { Presence, type PresenceSettings, toPresenceSettings } from "./presence.js";
 import { query } from "./query.js";
 import {
@@ -58,6 +63,8 @@ import {
   webSocket,
 } from "./transport.js";
 import {
+  type AgentState,
+  type AgentStatus,
   type AttachmentInput,
   type Conversation,
   type ConversationEventPage,
@@ -66,11 +73,13 @@ import {
   fromPushSettingsUpdate,
   isLocal,
   isNewerQuote,
+  isStreaming,
   keyed,
   type Member,
   type MemberPage,
   type Message,
   type MessageContent,
+  type MessageDelta,
   type MessageEdit,
   type MessagePage,
   type MessageParent,
@@ -83,6 +92,7 @@ import {
   type ReactionChange,
   type Report,
   type ReportInput,
+  replyIdOf,
   reportBody,
   toConversation,
   toConversationEventPage,
@@ -103,17 +113,20 @@ import {
   toWireRegistration,
   type WriteOptions,
 } from "./types.js";
+import { toUnreadCounts, type UnreadCounts } from "./unread.js";
 import { type ManagedFile, type UploadInput, uploadFile, uriName } from "./upload.js";
 import { uuidv4, uuidv7, uuidv7Time } from "./uuid.js";
 import {
   type Dispatched,
   type EditBase,
   isConversation,
+  isCounts,
   isMark,
   isMessage,
   type MembershipUpdate,
   type Outcome,
   type QueuedMark,
+  type QueuedReadAll,
   type QueuedSend,
   type QueuedWrite,
   type WriteError,
@@ -131,7 +144,8 @@ interface WireReadReceipt {
   user_id: string;
   seq: number;
 }
-type ConnectionState = "connecting" | "connected" | "offline";
+/** Where the client's connection stands, as `state` and `connection.changed` give it. */
+export type ConnectionState = "connecting" | "connected" | "offline";
 
 /** The close code Core sends when the socket's user token expires (README). */
 const TOKEN_EXPIRED = 4001;
@@ -144,8 +158,63 @@ const ACK_INTERVAL_MS = 500;
 const ACKS_PER_INTERVAL = 5;
 /** The close code for a socket that may not stay open, such as a deactivated user's. */
 const FORBIDDEN = 4003;
-// Errors from a token function or handshake that no retry gets past.
-const STOPPING_CODES = new Set(["user_deactivated", "environment_deleted", "environment_clearing"]);
+/** The longest delay a timer takes; a longer one overflows and fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+/** How many times a catch-up is tried again for a pushed message history did not reach yet. */
+const CATCH_UP_TRIES = 5;
+/**
+ * The refusals no retry gets past, by code: a socket closes with the code as its 4003
+ * reason, and a token function's server may refuse with it too.
+ */
+const STOPPING: Record<string, { message: string; status: number }> = {
+  user_deactivated: {
+    message: "The user is deactivated. Your server can reactivate it with users.setFlags.",
+    status: 403,
+  },
+  agent_user: {
+    message: "The user is an agent, so only your server acts as it, with the secret key.",
+    status: 403,
+  },
+  environment_deleted: {
+    message: "The app this environment belongs to is being deleted, so it takes no connections.",
+    status: 403,
+  },
+  // Its users are deleted with the rest of its test data, so no token gets back in.
+  environment_clearing: {
+    message:
+      "This test environment's data is being deleted, so it takes no connections. Its users are gone; create them again once it ends.",
+    status: 409,
+  },
+};
+const STOPPING_CODES = new Set(Object.keys(STOPPING));
+/**
+ * How long after a ping that reconnectNow() sends the socket has to show it is alive,
+ * when the network changed under a socket that looked connected.
+ */
+const LIVENESS_CHECK_MS = 5_000;
+
+/** The `message.delta` frame's payload. */
+interface WireDelta {
+  conversation_id: string;
+  message_id: string;
+  offset: number;
+  text: string;
+}
+
+/** The `agent_status` frame's payload: `state` null once the reply ended. */
+interface WireAgentStatus {
+  conversation_id: string;
+  message_id: string;
+  user_id: string;
+  state: AgentState | null;
+  label: string | null;
+}
+
+/**
+ * What the server answers about a reply: a sync's or getReply's reply as it is now, or a
+ * stop's ended reply with its stored message.
+ */
+type ReplyAnswer = S["Reply"] | S["ReplyAnswer"];
 
 /** The `typing` frame's payload (API reference, chat.v1). */
 interface WireTyping {
@@ -179,6 +248,8 @@ let claims = 0;
 
 /** The largest page `listMessages` returns (openapi.yaml). */
 const MAX_PAGE = 200;
+/** Message writes a conversation keeps to try again while its store fails (see #save). */
+const MAX_UNSAVED_WRITES = 100;
 
 export interface ChatClientOptions {
   /**
@@ -271,6 +342,8 @@ interface Pending {
   /** Receives the reply's `d`, which the op's caller maps. */
   resolve: (d: unknown) => void;
   reject: (e: Error) => void;
+  /** About now (sendFrameNow): fails when its connection ends, never sent on the next one. */
+  now?: true;
 }
 
 type Listener<T> = (value: T) => void;
@@ -315,6 +388,16 @@ export interface TypingEvent {
 }
 
 /**
+ * What the agent writing an AI reply is doing changed: `status` is what it does now, or
+ * null once the reply ended or its agent stopped saying.
+ */
+export interface AgentStatusEvent {
+  conversationId: string;
+  messageId: string;
+  status: AgentStatus | null;
+}
+
+/**
  * Another member's devices received the conversation up to `seq`, or that member sent the
  * message at `seq`: a delivery receipt. Your own devices acknowledge every message they
  * receive, so the other members get yours.
@@ -343,6 +426,8 @@ export type MessageStatus = "queued" | "sending" | "failed" | "sent" | "delivere
 export interface LocalMessage {
   clientMessageId: string;
   conversationId: string;
+  /** What the message is in your app, as the send set it, or null. */
+  customType: string | null;
   text: string | null;
   attachments: AttachmentInput[];
   parentMessageId: string | null;
@@ -468,6 +553,14 @@ interface ConversationEvents {
   "member.read": ReadReceipt;
   "member.delivered": DeliveryReceipt;
   typing: TypingEvent;
+  /**
+   * An AI reply streaming in the conversation grew: its new text, live only and
+   * never stored. Deltas join without overlap; one from offset 0 replaces the text, after
+   * the client repaired a gap. `handle.state` shows the text in the reply's message.
+   */
+  "message.delta": MessageDelta;
+  /** The agent writing an AI reply is doing something else, or stopped saying. */
+  "agent.status": AgentStatusEvent;
   /** The conversation's state, expiry or metadata changed, as you see it now. */
   "conversation.updated": Conversation;
   /** The conversation was deleted for every member; it takes no more sends or reads. */
@@ -557,6 +650,8 @@ export class ChatClient {
   #transport: TransportState = INITIAL_TRANSPORT;
   /** The next try of a WebSocket while on long-polling; null otherwise. */
   #probeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Closes the WebSocket a probe has open, before its welcome; null when none is. */
+  #endProbe: (() => void) | null = null;
   #probing = false;
   readonly #http: HttpOptions;
   /** @internal The app's file keeper (`files`), or null. */
@@ -575,6 +670,11 @@ export class ChatClient {
   readonly #userId: string | undefined;
   /** The `sub` of the latest token read, or null before one was. */
   #tokenUser: string | null;
+  /**
+   * Set once a token function returned another user's token. Kept apart from #failure,
+   * which signOut() replaces, so no request goes out with that token even after it.
+   */
+  #userChanged: ChatError | null = null;
   /**
    * Whether the store may be read: it holds this user's data or none (see `userId`). Null
    * until the first connect(), conversation(), send or read needs it (see storeOwned()).
@@ -607,6 +707,10 @@ export class ChatClient {
   #state: ConnectionState = "offline";
   /** Ends the reconnect loop's backoff early; null while it is not waiting one out. */
   #endBackoff: (() => void) | null = null;
+  /** Ends the reconnect loop's wait for the server's advised delay: only disconnect() does. */
+  #endAdvisedWait: (() => void) | null = null;
+  /** Waits that end with the connection they started on: see waitOnConnection(). */
+  readonly #connectionWaits = new Set<() => void>();
   #stopped = false;
   /** Why the client stopped for good; connect() and sends fail with it from then on. */
   #failure: ChatError | null = null;
@@ -630,11 +734,26 @@ export class ChatClient {
   #disconnects = 0;
   #nextRef = 1;
   #heartbeat: ReturnType<typeof setInterval> | null = null;
+  /** Frames heard on the current socket, so a ping can tell whether anything came back. */
+  #frames = 0;
+  /** #frames when the heartbeat sent its last ping, or null before its first. */
+  #framesAtPing: number | null = null;
+  /** The check reconnectNow() started on a socket that looks connected. */
+  #aliveCheck: ReturnType<typeof setTimeout> | null = null;
+  /** The connect() whose opening is in flight, for a call that overlaps it. */
+  #connecting: { done: Promise<void>; disconnects: number } | null = null;
   /** The highest received seq per conversation not yet acknowledged to the server. */
   readonly #acks = new Map<string, number>();
   #ackTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #pending = new Map<string, Pending>();
   readonly #conversations = new Map<string, ConversationHandle>();
+  /**
+   * The saves of released handles still on their way (see forgetHandle()), each with its
+   * conversation's id.
+   */
+  readonly #releasedSaves = new Map<Promise<void>, string>();
+  /** Set once a newer client took the store over: see storeTakenOver. */
+  #storeTakenOver = false;
   readonly #inbox = new Inbox(this);
   readonly #presence = new Presence(this);
   readonly #linkPreviews = new LinkPreviews(async (link) => {
@@ -651,7 +770,7 @@ export class ChatClient {
 
   constructor(opts: ChatClientOptions) {
     const t = opts.token;
-    if (typeof t === "string" && t.startsWith("sk_")) throw new SecretKeyInClientError();
+    if (typeof t === "string" && isServerCredential(t)) throw new SecretKeyInClientError();
     this.#tokenUser = typeof t === "string" ? tokenSubject(t) : null;
     this.#token =
       typeof t === "string"
@@ -663,7 +782,16 @@ export class ChatClient {
             token.then(
               (read) => {
                 const known = this.userId;
-                this.#tokenUser = tokenSubject(read) ?? this.#tokenUser;
+                const sub = tokenSubject(read);
+                // A token for someone else: this client's queue, store and socket are the
+                // first user's, so nothing more goes out with it. It runs before the
+                // caller's await resumes, which then finds the client stopped.
+                if (sub !== null && known !== null && sub !== known) {
+                  this.#userChanged ??= userChanged(known, sub);
+                  if (!this.#failure) this.#stopFor(this.#userChanged);
+                  return;
+                }
+                this.#tokenUser = sub ?? this.#tokenUser;
                 // The reactions shown as this user's can show now, or as the new user's.
                 if (this.userId !== null && this.userId !== known)
                   for (const handle of this.#conversations.values()) handle.userKnown();
@@ -674,7 +802,16 @@ export class ChatClient {
           };
     this.#renewable = typeof t !== "string";
     this.#wsUrl = opts.wsUrl ?? "ws://localhost:4000/v1";
-    this.#http = { baseUrl: opts.apiUrl ?? "http://localhost:8080/v1", credential: this.#token };
+    this.#http = {
+      baseUrl: opts.apiUrl ?? LOCAL_API_URL,
+      // A token function can answer a server credential too: it never leaves the device.
+      credential: async () => {
+        const token = await this.#token();
+        if (isServerCredential(token)) throw new SecretKeyInClientError();
+        if (this.#userChanged) throw this.#userChanged;
+        return token;
+      },
+    };
     this.files = opts.files ?? null;
     this.#longPollUrl = opts.longPollUrl ?? `${this.#http.baseUrl}/realtime`;
     this.#fallBack = (opts.transport ?? "auto") === "auto";
@@ -703,7 +840,7 @@ export class ChatClient {
       },
       connected: () => this.#state === "connected",
       dispatch: (w) => this.#dispatch(w),
-      backoff,
+      backoffMs,
       changed: (w, outcome) => this.#writeChanged(w, outcome),
       reportStoreError: (e) => this.reportStoreError(e),
     });
@@ -751,11 +888,14 @@ export class ChatClient {
    * started, and the owner check, have ended. The newer client's own check comes next.
    */
   async #release(): Promise<void> {
+    // Closes the released handles too, which are out of #conversations: see storeTakenOver.
+    this.#storeTakenOver = true;
     // A check already started ends first: it may be clearing the store or marking it.
     const owned = this.#storeOwned;
     this.#storeOwned = Promise.resolve(false);
     await Promise.allSettled([
       ...[...this.#conversations.values()].map((c) => c.close()),
+      ...this.#releasedSaves.keys(),
       ...this.#queueWrites,
       owned,
       this.#handlesClosing,
@@ -839,8 +979,10 @@ export class ChatClient {
    * `connection.changed` reports every state change. `error` reports a failure the client
    * cannot recover from; it has stopped reconnecting, and its queued sends, later sends and
    * later connect() calls reject with the same error. Today that is `token_expired` or
-   * `token_revoked` for a fixed token, `user_deactivated`, `environment_deleted`, or
-   * `environment_clearing`.
+   * `token_revoked` for a fixed token, `user_deactivated`, `agent_user`,
+   * `environment_deleted`, `environment_clearing`, `user_changed` when a token function
+   * returns another user's token, or the reason of any other refusal the server closes
+   * the socket with (code 4003), which a newer server may add.
    */
   on<E extends keyof ClientEvents>(event: E, fn: Listener<ClientEvents[E]>): () => void {
     const listeners: Set<Listener<ClientEvents[E]>> = this.#listeners[event];
@@ -849,7 +991,9 @@ export class ChatClient {
   }
 
   /**
-   * Opens the socket and resolves once the server has said welcome. After an `error` it
+   * Opens the socket and resolves once the server has said welcome. A call while
+   * connected does nothing, and one while another call is opening waits for that opening.
+   * After an `error` it
    * rejects with that error: a fixed token that expired never works again, so create a new
    * client with a new token instead. A disconnect() while the token is read or before the
    * server says welcome cancels it: it rejects with `connect_cancelled`, which is not a
@@ -858,6 +1002,29 @@ export class ChatClient {
    */
   async connect(): Promise<void> {
     if (this.#failure) throw this.#failure;
+    // Connected already: the working socket stays.
+    if (this.#state === "connected" && this.#ws !== null && !this.#stopped) return;
+    // An opening in flight that no disconnect() cancelled: this call waits for it too, so
+    // every caller hears how it ended. One whose socket already closed has set the state to
+    // offline first, so a listener that answers "offline" with connect() opens anew.
+    const opening = this.#connecting;
+    if (
+      opening !== null &&
+      opening.disconnects === this.#disconnects &&
+      this.#state === "connecting"
+    )
+      return opening.done;
+    const entry = { done: this.#connectNow(), disconnects: this.#disconnects };
+    this.#connecting = entry;
+    void entry.done
+      .finally(() => {
+        if (this.#connecting === entry) this.#connecting = null;
+      })
+      .catch(() => undefined);
+    return entry.done;
+  }
+
+  async #connectNow(): Promise<void> {
     this.#stopped = false;
     // The first connect starts the store's work: the read of the queued writes, which checks
     // the store's owner first. The welcome's drain waits for it.
@@ -877,12 +1044,9 @@ export class ChatClient {
         !(e instanceof SecretKeyInClientError) &&
         !(e instanceof ChatError && e.code === "connect_cancelled")
       ) {
-        if (e instanceof ChatError && STOPPING_CODES.has(e.code)) {
-          // As in the loop: a token server that refuses the user never succeeds.
-          const failure = this.#fail(e);
-          this.#setState("offline");
-          for (const fn of this.#listeners.error) fn(failure);
-        } else void this.#reconnect();
+        // As in the loop: a token server that refuses the user never succeeds.
+        if (e instanceof ChatError && STOPPING_CODES.has(e.code)) this.#stopFor(e);
+        else void this.#reconnect();
       }
       throw e;
     }
@@ -893,6 +1057,7 @@ export class ChatClient {
     this.#disconnects++;
     // The reconnect loop's timer would only keep the process awake to find it stopped.
     this.#endBackoff?.();
+    this.#endAdvisedWait?.();
     this.#advisedWaitMs = null;
     this.#releaseHeld();
     this.#stopHeartbeat();
@@ -902,7 +1067,9 @@ export class ChatClient {
     // A wait for the server's pace ends with the socket; the next welcome drains again.
     this.#writes.interrupt();
     this.#presence.pause();
+    this.#inbox.pause();
     this.#stopProbes();
+    this.#endProbe?.();
     this.#ws?.close(1000);
     this.#ws = null;
     this.#setState("offline");
@@ -919,6 +1086,7 @@ export class ChatClient {
     // discarded, not sent: their sends reject, as do later sends and connects.
     this.#signedOut = true;
     this.#inbox.unread.stop();
+    this.#linkPreviews.stop();
     this.#fail(
       new ChatError("Signed out: create a new client for the next user.", "signed_out", 0),
     );
@@ -928,11 +1096,18 @@ export class ChatClient {
     // A save already queued finishes first, so none lands after the store is cleared. A
     // failed one must not keep the store from being cleared.
     // A newer client's release waits for them too: they are out of #conversations now.
-    this.#handlesClosing = Promise.allSettled(handles.map((c) => c.close()));
+    this.#handlesClosing = Promise.allSettled([
+      ...handles.map((c) => c.close()),
+      ...this.#releasedSaves.keys(),
+    ]);
     await this.#handlesClosing;
     // Their callers were answered with `signed_out` above; the queue goes with the store,
     // and the copies of the files its sends kept go with it.
     for (const w of await this.#writes.forget()) if (w.kind === "send") this.releaseKept(w);
+    // The queue saves nothing after forget(), but a save it started may still be on its
+    // way: a store may run a clear while a write is in flight, so that save would land
+    // after the clear and give this user's writes to the next one.
+    await Promise.allSettled([...this.#queueWrites]);
     // An owner check a handle started ends first, so it clears and marks nothing after this
     // clear. One never started stays so: the store is cleared without it.
     await this.#storeOwned;
@@ -999,9 +1174,7 @@ export class ChatClient {
    * fails with `offline`.
    */
   async block(userId: string): Promise<void> {
-    await this.onlineOnly(() =>
-      request<null>(this.#http, "PUT", `/me/blocks/${encodeURIComponent(userId)}`),
-    );
+    await this.onlineOnly(() => request<null>(this.#http, "PUT", apiPath`/me/blocks/${userId}`));
   }
 
   /**
@@ -1010,9 +1183,7 @@ export class ChatClient {
    * offline it fails with `offline`.
    */
   async unblock(userId: string): Promise<void> {
-    await this.onlineOnly(() =>
-      request<null>(this.#http, "DELETE", `/me/blocks/${encodeURIComponent(userId)}`),
-    );
+    await this.onlineOnly(() => request<null>(this.#http, "DELETE", apiPath`/me/blocks/${userId}`));
   }
 
   /**
@@ -1044,11 +1215,15 @@ export class ChatClient {
   /**
    * Reconnects now instead of after the rest of the backoff, as when the device's network
    * comes back. Only a backoff is cut short: a wait the server asked for (`rate_limited`,
-   * a `reconnect` frame) is kept, and a client that is connected, connecting or
-   * disconnected does nothing.
+   * a `reconnect` frame) is kept, and a client that is connecting or disconnected does
+   * nothing. A connected client pings its socket and reconnects when nothing comes back
+   * within 5 seconds, since a network change can leave a socket that looks open but
+   * reaches no one.
    */
   reconnectNow(): void {
     this.#endBackoff?.();
+    // A connected socket may not have survived the change: it shows it within seconds.
+    this.#checkAlive();
     // A new network may let WebSockets through.
     void this.#probe();
   }
@@ -1106,7 +1281,7 @@ export class ChatClient {
     const { status, data } = await request<S["Device"]>(
       this.#http,
       "PUT",
-      `/me/devices/${encodeURIComponent(id)}`,
+      apiPath`/me/devices/${id}`,
       toWireRegistration(d),
     );
     return { ...toDevice(data), created: status === 201 };
@@ -1120,7 +1295,7 @@ export class ChatClient {
 
   /** Stop pushes to a device, such as this one at sign-out. Safe to repeat. */
   async removeDevice(deviceId: string): Promise<void> {
-    await request<null>(this.#http, "DELETE", `/me/devices/${encodeURIComponent(deviceId)}`);
+    await request<null>(this.#http, "DELETE", apiPath`/me/devices/${deviceId}`);
   }
 
   /**
@@ -1211,6 +1386,36 @@ export class ChatClient {
     return this.#inbox;
   }
 
+  /**
+   * Marks every conversation read for the signed-in user, as a "Clear all" or
+   * "Mark all read" button does, and resolves with the unread totals after it: every
+   * conversation the inbox shows, not hidden, is read up to its latest message, and any
+   * `markUnread()` mark is cleared. One request, whatever the number of conversations.
+   *
+   * Queued like a read, saved with the queue, and shown at once: the inbox shows every
+   * conversation it holds read, and its unread totals count none of them, offline
+   * included. Totals read without the inbox synced change when the server answers. The server reads up to the latest message it holds when the write reaches
+   * it. The other members' devices get your `member.read` receipts shortly after, in
+   * batches, not with the answer. When the server refuses it, it leaves the queue, the
+   * inbox shows the conversations as the server holds them, and the promise rejects.
+   */
+  markAllRead(): Promise<UnreadCounts> {
+    return this.enqueue({
+      kind: "readAll",
+      id: uuidv7(),
+      conversationId: "",
+      state: "queued",
+      error: null,
+      upTo: this.#inbox.readAllTargets(),
+      idempotencyKey: uuidv4(),
+    });
+  }
+
+  /**
+   * The handle of a conversation: the same one on every call until it is released (see
+   * `ConversationHandle.release()`), which a session opening many conversations needs to
+   * keep its memory bounded.
+   */
   conversation(id: string): ConversationHandle {
     let c = this.#conversations.get(id);
     if (!c) {
@@ -1218,6 +1423,46 @@ export class ChatClient {
       this.#conversations.set(id, c);
     }
     return c;
+  }
+
+  /**
+   * @internal A released handle leaves: nothing reaches it from here on. Its saves already
+   * queued still land, so sign-out and a newer client wait for them as for those of the
+   * handles still held.
+   */
+  forgetHandle(handle: ConversationHandle, saving: Promise<void>) {
+    if (this.#conversations.get(handle.id) === handle) this.#conversations.delete(handle.id);
+    this.#releasedSaves.set(saving, handle.id);
+    const done = () => this.#releasedSaves.delete(saving);
+    saving.then(done, done);
+  }
+
+  /**
+   * @internal The saves still on their way of the released handles of a conversation: a
+   * newer handle of it reads the store after them, so a deletion one queued cannot land
+   * after the newer handle saved.
+   */
+  releasedSaves(id: string): Promise<unknown> {
+    const of = [...this.#releasedSaves].filter(([, c]) => c === id).map(([saving]) => saving);
+    return Promise.allSettled(of);
+  }
+
+  /**
+   * @internal Whether a newer client took the store over: every handle of this client,
+   * released ones included, reads and writes nothing in it from then on.
+   */
+  get storeTakenOver(): boolean {
+    return this.#storeTakenOver;
+  }
+
+  /**
+   * @internal A released handle used again comes back, unless a newer one took its place
+   * or the user signed out. Returns whether it did.
+   */
+  reopenHandle(handle: ConversationHandle): boolean {
+    if (this.#signedOut || this.#conversations.has(handle.id)) return false;
+    this.#conversations.set(handle.id, handle);
+    return true;
   }
 
   // ---- internals used by ConversationHandle ----
@@ -1288,19 +1533,37 @@ export class ChatClient {
     return this.#userId ?? this.#tokenUser;
   }
 
+  /**
+   * @internal Waits `ms`, or less: until connection `connection` ends, by a drop, a
+   * reconnect or disconnect(). Resolves true when that connection is still the current one,
+   * so a retry loop stops instead of keeping a timer for a connection that is gone.
+   */
+  waitOnConnection(ms: number, connection: number): Promise<boolean> {
+    const current = () => this.#state === "connected" && this.connection === connection;
+    if (!current()) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.#connectionWaits.delete(end);
+        resolve(current());
+      };
+      // A longer delay overflows the timer, which then fires at once: a Retry-After that
+      // large would retry in a tight loop instead of waiting.
+      const timer = setTimeout(end, Math.min(ms, MAX_TIMER_MS));
+      this.#connectionWaits.add(end);
+    });
+  }
+
+  /** Ends every wait of waitOnConnection(): the connection they started on is over. */
+  #endConnectionWaits() {
+    for (const end of [...this.#connectionWaits]) end();
+  }
+
   /** @internal */
   reportStoreError(e: unknown) {
-    for (const fn of this.#listeners["store.error"]) {
-      try {
-        fn(e);
-      } catch (err) {
-        // A listener that throws must not break the handle's chain of store writes, which
-        // would drop every later save; its error is still raised, outside that chain.
-        queueMicrotask(() => {
-          throw err;
-        });
-      }
-    }
+    // A listener that throws must not break the handle's chain of store writes, which
+    // would drop every later save.
+    notify(this.#listeners["store.error"], e);
   }
 
   /**
@@ -1310,7 +1573,8 @@ export class ChatClient {
    */
   enqueue(w: Extract<QueuedWrite, { kind: "accept" | "decline" }>): Promise<Conversation>;
   enqueue(w: QueuedMark): Promise<Member>;
-  enqueue(w: Exclude<QueuedWrite, QueuedMark>): Promise<Message | null>;
+  enqueue(w: QueuedReadAll): Promise<UnreadCounts>;
+  enqueue(w: Exclude<QueuedWrite, QueuedMark | QueuedReadAll>): Promise<Message | null>;
   enqueue(w: QueuedWrite): Promise<WriteResult | null> {
     // A send that never enters the queue as itself, failed or joining the one queued with
     // its client_message_id, releases the copies made for it: no outcome will.
@@ -1340,10 +1604,14 @@ export class ChatClient {
     return this.#writes.list(conversationId);
   }
 
-  /** @internal The changes of your member queued (reads, unread marks, membership changes, accepts and declines), of every conversation, in order. */
-  async queuedMarks(): Promise<QueuedMark[]> {
+  /**
+   * @internal The changes of your member queued (reads, unread marks, membership changes,
+   * accepts, declines and reads of every conversation), of every conversation, in order.
+   */
+  async queuedMarks(): Promise<(QueuedMark | QueuedReadAll)[]> {
     return (await this.#writes.list()).filter(
-      (w): w is QueuedMark => isMark(w) && w.state !== "failed",
+      (w): w is QueuedMark | QueuedReadAll =>
+        (isMark(w) || w.kind === "readAll") && w.state !== "failed",
     );
   }
 
@@ -1366,8 +1634,8 @@ export class ChatClient {
   }
 
   /** @internal */
-  discardWrite(id: string): Promise<boolean> {
-    return this.#writes.discard(id);
+  discardWrite(id: string, conversationId?: string): Promise<boolean> {
+    return this.#writes.discard(id, conversationId);
   }
 
   #wait(id: string, waiter: Waiter) {
@@ -1386,13 +1654,32 @@ export class ChatClient {
   }
 
   #writeChanged(w: QueuedWrite, outcome: Outcome) {
+    this.#emitWriteChanged(w, outcome);
+    this.#conversations.get(w.conversationId)?.writesMoved();
+  }
+
+  /**
+   * @internal Whether a write of the conversation is queued or sending: a released handle
+   * stays until they settle, so their outcomes reach it.
+   */
+  writesBusy(conversationId: string): boolean {
+    return this.#writes.busy(conversationId);
+  }
+
+  #emitWriteChanged(w: QueuedWrite, outcome: Outcome) {
     const handle = this.#conversations.get(w.conversationId);
     if (isOwnWrite(w)) this.#inbox.writeChanged(w, outcome);
     switch (outcome.kind) {
       case "succeeded": {
         const m = outcome.result;
+        if (w.kind === "readAll") {
+          if (isCounts(m)) this.#inbox.readAllApplied(w, m);
+          else this.#inbox.readAllGone(w);
+          this.#settle(w.id, m);
+          return;
+        }
         if (!isMessage(m)) {
-          const own = isConversation(m) ? m.members.find((x) => x.unreadCount !== null) : m;
+          const own = isConversation(m) ? ownOf(m.members) : isCounts(m) ? undefined : m;
           if (isMark(w) && own) this.#inbox.markApplied(w, own);
           else if (isMark(w)) this.#inbox.markGone(w);
           this.#settle(w.id, m);
@@ -1439,6 +1726,7 @@ export class ChatClient {
         if (w.kind === "reaction") handle?.reactionUnsent(w);
         if (w.kind === "delete") handle?.deleteUnsent(w);
         if (isMark(w)) this.#inbox.markGone(w);
+        if (w.kind === "readAll") this.#inbox.readAllGone(w);
         return;
       case "cancelled":
       case "discarded":
@@ -1456,9 +1744,10 @@ export class ChatClient {
         if (w.kind === "delete" && (outcome.kind === "discarded" || outcome.queued))
           handle?.deleteUnsent(w);
         if (isMark(w)) this.#inbox.markGone(w);
+        if (w.kind === "readAll") this.#inbox.readAllGone(w);
         this.#settle(
           w.id,
-          w.kind === "send" || isMark(w)
+          w.kind === "send" || w.kind === "readAll" || isMark(w)
             ? new ChatError(
                 w.kind === "send"
                   ? "The send was discarded before the server stored it."
@@ -1471,6 +1760,7 @@ export class ChatClient {
         return;
       default:
         if (isMark(w)) this.#inbox.markQueued(w);
+        if (w.kind === "readAll") this.#inbox.readAllQueued(w);
         handle?.writeChanged(w);
     }
   }
@@ -1508,6 +1798,14 @@ export class ChatClient {
 
   /** The request for a queued write: the socket for a send or a read, REST for the rest. */
   async #send(w: QueuedWrite): Promise<WriteResult> {
+    if (w.kind === "readAll") {
+      // Keyed, so a retry after a lost answer reads nothing newer than the first attempt did.
+      const c = await this.rest<S["UnreadCounts"]>("POST", "/me/read", undefined, {
+        headers: { "Idempotency-Key": w.idempotencyKey },
+        keyGenerated: true,
+      });
+      return toUnreadCounts(c);
+    }
     if (w.kind === "read")
       return toMember(
         (await this.sendFrame("read", {
@@ -1519,10 +1817,15 @@ export class ChatClient {
       const body: S["MarkUnreadRequest"] = w.seq === null ? {} : { seq: w.seq };
       // Keyed, so a retry after a lost answer cannot mark again from a newer latest message.
       return toMember(
-        await this.rest<S["Member"]>("POST", `/conversations/${w.conversationId}/unread`, body, {
-          headers: { "Idempotency-Key": w.idempotencyKey },
-          keyGenerated: true,
-        }),
+        await this.rest<S["Member"]>(
+          "POST",
+          apiPath`/conversations/${w.conversationId}/unread`,
+          body,
+          {
+            headers: { "Idempotency-Key": w.idempotencyKey },
+            keyGenerated: true,
+          },
+        ),
       );
     }
     if (w.kind === "membership") {
@@ -1535,37 +1838,44 @@ export class ChatClient {
       return toMember(
         await this.rest<S["Member"]>(
           "PATCH",
-          `/conversations/${w.conversationId}/members/me`,
+          apiPath`/conversations/${w.conversationId}/members/me`,
           body,
         ),
       );
     }
     if (w.kind === "accept" || w.kind === "decline")
       return toConversation(
-        await this.rest<S["Conversation"]>("POST", `/conversations/${w.conversationId}/${w.kind}`),
+        await this.rest<S["Conversation"]>(
+          "POST",
+          apiPath`/conversations/${w.conversationId}/${w.kind}`,
+        ),
       );
-    if (w.kind === "send")
+    if (w.kind === "send") {
+      const attachments = toWireAttachments(await this.#uploads(w)) ?? [];
+      if (w.attachments.some(isLocal)) await this.#writes.onWire(w.id);
       return toMessage(
         (await this.sendFrame("send", {
           conversation_id: w.conversationId,
           client_message_id: w.id,
           text: w.text,
-          attachments: toWireAttachments(await this.#uploads(w)) ?? [],
+          attachments,
           parent_message_id: w.parentMessageId,
           // Only when set, so a send without mentions reaches a server that predates them.
           ...(w.mentionedUserIds?.length ? { mentioned_user_ids: w.mentionedUserIds } : {}),
           ...(w.mentionAll ? { mention_all: true } : {}),
           ...(w.skipLinkPreview ? { skip_link_preview: true } : {}),
+          ...(w.customType ? { custom_type: w.customType } : {}),
           metadata: w.metadata,
         })) as WireMessage,
       );
+    }
     if (!("messageId" in w.target))
       throw new ChatError(
         "The message was not sent, so the write was not either.",
         "message_not_sent",
         0,
       );
-    const path = `/conversations/${w.conversationId}/messages/${encodeURIComponent(w.target.messageId)}`;
+    const path = apiPath`/conversations/${w.conversationId}/messages/${w.target.messageId}`;
     switch (w.kind) {
       case "edit":
         return this.#sendEdit(w, path);
@@ -1672,6 +1982,37 @@ export class ChatClient {
   }
 
   /**
+   * @internal Sends a frame that has a reply, such as a stop, on this connection only: it is
+   * about now, so it fails as `offline` when the client is not connected, or when the
+   * connection ends before the reply (it may have applied), and is never sent again.
+   */
+  sendFrameNow(op: string, d: unknown): Promise<unknown> {
+    if (this.#failure) return Promise.reject(this.#failure);
+    if (this.#state !== "connected" || this.#ws === null)
+      return Promise.reject(new ChatError("The client is not connected.", "offline", 0));
+    const ref = String(this.#nextRef++);
+    return new Promise((resolve, reject) => {
+      const p: Pending = { frame: { op, ref, d }, resolve, reject, now: true };
+      this.#pending.set(ref, p);
+      if (this.#held.length > 0 || this.#heldInFlight !== null) this.#held.push(ref);
+      else this.#ws?.send(JSON.stringify(p.frame));
+    });
+  }
+
+  /** Fails the frames sendFrameNow() sent on the connection that just ended. */
+  #failNowFrames() {
+    for (const [ref, p] of this.#pending) {
+      if (!p.now) continue;
+      this.#pending.delete(ref);
+      p.reject(
+        new ChatError("The connection closed before the server answered.", "offline", 0, {
+          mayHaveApplied: true,
+        }),
+      );
+    }
+  }
+
+  /**
    * @internal Sends a frame that has no reply, such as typing, only while connected: it
    * is about now, so it is never queued for a later connection. Returns whether it was sent.
    */
@@ -1726,7 +2067,7 @@ export class ChatClient {
     return request<S["MessagePage"]>(
       this.#http,
       "GET",
-      `/conversations/${conversationId}/messages${query({ limit })}`,
+      apiPath`/conversations/${conversationId}/messages` + query({ limit }),
     ).then(({ data }) => data.data.map(toMessage));
   }
 
@@ -1735,7 +2076,7 @@ export class ChatClient {
     return request<S["MessagePage"]>(
       this.#http,
       "GET",
-      `/conversations/${conversationId}/messages${query({ beforeSeq, limit })}`,
+      apiPath`/conversations/${conversationId}/messages` + query({ beforeSeq, limit }),
     ).then(({ data }) => toMessagePage(data));
   }
 
@@ -1744,7 +2085,7 @@ export class ChatClient {
     return request<S["MessagePage"]>(
       this.#http,
       "GET",
-      `/conversations/${conversationId}/messages${query({ afterSeq, limit })}`,
+      apiPath`/conversations/${conversationId}/messages` + query({ afterSeq, limit }),
     ).then(({ data }) => toMessagePage(data));
   }
 
@@ -1761,7 +2102,7 @@ export class ChatClient {
     return request<S["MessagePage"]>(
       this.#http,
       "GET",
-      `/conversations/${conversationId}/messages${query({ ...at, limit })}`,
+      apiPath`/conversations/${conversationId}/messages` + query({ ...at, limit }),
     ).then(({ data }) => toMessageWindow(data));
   }
 
@@ -1770,7 +2111,7 @@ export class ChatClient {
     return request<S["Message"]>(
       this.#http,
       "GET",
-      `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}`,
+      apiPath`/conversations/${conversationId}/messages/${messageId}`,
     ).then(({ data }) => toMessage(data));
   }
 
@@ -1779,14 +2120,17 @@ export class ChatClient {
     return request<S["ConversationEventPage"]>(
       this.#http,
       "GET",
-      `/conversations/${conversationId}/events${query({ afterVersion, limit: MAX_PAGE })}`,
+      apiPath`/conversations/${conversationId}/events` + query({ afterVersion, limit: MAX_PAGE }),
     ).then(({ data }) => toConversationEventPage(data));
   }
 
   #setState(s: ConnectionState) {
     if (s === this.#state) return;
     this.#state = s;
-    for (const fn of this.#listeners["connection.changed"]) fn(s);
+    if (s !== "connected") this.#failNowFrames();
+    // Any change ends the connection a wait started on: "connected" again is a new one.
+    this.#endConnectionWaits();
+    notify(this.#listeners["connection.changed"], s);
   }
 
   async #open(): Promise<void> {
@@ -1795,7 +2139,10 @@ export class ChatClient {
     const disconnects = this.#disconnects;
     this.#setState("connecting");
     const token = await this.#token();
-    if (token.startsWith("sk_")) throw new SecretKeyInClientError();
+    if (isServerCredential(token)) throw new SecretKeyInClientError();
+    // A token for another user stops the client before this call resumes: the opening
+    // ends with that error. A signOut() meanwhile is a disconnect(), caught just below.
+    if (this.#userChanged) throw this.#userChanged;
     // The socket names the install, which a store may still be opening to give.
     if (this.#helloDeviceId === undefined && this.#store.deviceId !== undefined) {
       await this.deviceId();
@@ -1811,7 +2158,12 @@ export class ChatClient {
       // lingers open nor leaves the call that opened it waiting.
       const replaced = this.#ws;
       this.#ws = ws;
+      // The heartbeat was the replaced socket's.
+      this.#stopHeartbeat();
       replaced?.close(1000);
+      // The replaced socket's close skips the onclose that ends the write queue's backoff:
+      // end it here, so the new socket's welcome drains at once.
+      if (replaced) this.#writes.socketClosed();
       ws.onopen = () => ws.send(this.#hello());
       this.#attach(ws, disconnects, false, resolve, reject);
     });
@@ -1840,6 +2192,7 @@ export class ChatClient {
     let welcomed = welcomedBefore;
 
     ws.onmessage = (ev) => {
+      if (this.#ws === ws) this.#frames++;
       const frame = JSON.parse(String(ev.data));
       // Advice or a welcome from a socket this client already replaced is about that
       // socket only; its replies still settle the frames it took.
@@ -1851,8 +2204,16 @@ export class ChatClient {
         this.#releaseHeld();
         this.#attempt = 0;
         this.#connection++;
+        // A probe's socket that takes over a long-poll session starts a new connection
+        // without a state change: the old connection's waits end here, so its catch-up
+        // retries do not hold this connection's catch-up and live messages behind them.
+        this.#endConnectionWaits();
+        // A frame about now went out on the connection before, which a probe's socket may
+        // replace without going offline: it fails rather than going out again. Before the
+        // state change, so a stop a "connected" listener sends on this socket stays pending.
+        this.#failNowFrames();
         this.#setState("connected");
-        this.#startHeartbeat(frame.d.heartbeat_ms ?? 25_000);
+        this.#startHeartbeat(ws, frame.d.heartbeat_ms ?? 25_000);
         this.#scheduleProbe();
         if (this.#appState)
           ws.send(JSON.stringify({ op: "app_state", d: { state: this.#appState } }));
@@ -1860,8 +2221,11 @@ export class ChatClient {
         // Resend anything not yet acknowledged; same client_message_id, so no duplicates.
         for (const p of this.#pending.values()) ws.send(JSON.stringify(p.frame));
         // Messages sent while offline are not replayed over the socket, so fetch them now
-        // instead of waiting for the next live message to reveal the gap.
-        for (const c of this.#conversations.values()) c.catchUp();
+        // instead of waiting for the next live message to reveal the gap. Conversations on
+        // screen ask first, so their requests are not queued behind the others'.
+        const handles = [...this.#conversations.values()];
+        for (const c of handles) if (c.isObserved) c.catchUp();
+        for (const c of handles) if (!c.isObserved) c.catchUp();
         this.#inbox.catchUp();
         this.#presence.resubscribe();
         // Queued writes go one at a time, at the server's pace, not all at once.
@@ -1886,16 +2250,19 @@ export class ChatClient {
       }
       this.#stopHeartbeat();
       this.#ws = null;
+      // The write queue's backoff ends with the socket; a wait the server asked for is kept.
+      // The next welcome drains again.
+      this.#writes.socketClosed();
       // Recorded before any listener runs, so one that reacts to "offline" by calling
       // connect() or send() already gets the terminal error.
       const terminal = this.#stopped ? null : this.#terminalClose(ev);
-      const failure = terminal ? this.#fail(terminal) : null;
-      this.#setState("offline");
-      if (!welcomed) reject(failure ?? closedBeforeWelcome(ev.code));
-      if (failure) {
-        for (const fn of this.#listeners.error) fn(failure);
+      if (terminal) {
+        const failure = this.#stopFor(terminal);
+        if (!welcomed) reject(failure);
         return;
       }
+      this.#setState("offline");
+      if (!welcomed) reject(closedBeforeWelcome(ev.code));
       // A listener that answered "offline" with connect() is already opening the next
       // socket; a reconnect loop now would open another over it.
       if (this.#stopped || ev.code === FORBIDDEN || this.#state !== "offline") return;
@@ -1927,7 +2294,7 @@ export class ChatClient {
     this.#transport = nextTransport(this.#transport, event);
     if (this.#transport.mode === before) return;
     if (this.#transport.mode === "websocket") this.#stopProbes();
-    for (const fn of this.#listeners["transport.changed"]) fn(this.#transport.mode);
+    notify(this.#listeners["transport.changed"], this.#transport.mode);
   }
 
   /** On long-polling, tries a WebSocket again after PROBE_INTERVAL_MS. */
@@ -1962,13 +2329,22 @@ export class ChatClient {
     let token: string;
     try {
       token = await this.#token();
+      // A token function can answer a server credential too: it never leaves the device.
+      if (isServerCredential(token)) throw new SecretKeyInClientError();
     } catch {
       this.#probing = false;
       this.#scheduleProbe();
       return;
     }
+    // disconnect() during the token read: open nothing, or the server would count a
+    // session the client no longer wants.
+    if (disconnects !== this.#disconnects || this.#state !== "connected") {
+      this.#probing = false;
+      return;
+    }
     const ws = webSocket(this.#wsUrl, ["chat.v1", `bearer.${token}`]);
     const failed = () => {
+      if (this.#endProbe === failed) this.#endProbe = null;
       clearTimeout(timer);
       ws.onopen = null;
       ws.onmessage = null;
@@ -1978,6 +2354,7 @@ export class ChatClient {
       this.#scheduleProbe();
     };
     const timer = setTimeout(failed, OPEN_TIMEOUT_MS);
+    this.#endProbe = failed;
     ws.onopen = () => ws.send(this.#hello());
     ws.onclose = failed;
     ws.onmessage = (ev) => {
@@ -1990,6 +2367,7 @@ export class ChatClient {
       }
       clearTimeout(timer);
       this.#probing = false;
+      this.#endProbe = null;
       this.#moveTransport("websocket_opened");
       const session = this.#ws;
       this.#ws = ws;
@@ -2007,25 +2385,18 @@ export class ChatClient {
 
   /** The error a close ends the client with, or null when it may reconnect. */
   #terminalClose(ev: { code: number; reason: string }): ChatError | null {
-    if (ev.code === FORBIDDEN && ev.reason === "user_deactivated")
-      return new ChatError(
-        "The user is deactivated. Your server can reactivate it with users.setFlags.",
-        "user_deactivated",
-        403,
-      );
-    if (ev.code === FORBIDDEN && ev.reason === "environment_deleted")
-      return new ChatError(
-        "The app this environment belongs to is being deleted, so it takes no connections.",
-        "environment_deleted",
-        403,
-      );
-    // Its users are deleted with the rest of its test data, so no token gets back in.
-    if (ev.code === FORBIDDEN && ev.reason === "environment_clearing")
-      return new ChatError(
-        "This test environment's data is being deleted, so it takes no connections. Its users are gone; create them again once it ends.",
-        "environment_clearing",
-        409,
-      );
+    if (ev.code === FORBIDDEN) {
+      // A socket that may not stay open never may: a reason this SDK does not know yet
+      // stops the client too, named by its reason, instead of leaving it offline.
+      const known = STOPPING_CODES.has(ev.reason) ? STOPPING[ev.reason] : undefined;
+      return known
+        ? new ChatError(known.message, ev.reason, known.status)
+        : new ChatError(
+            `The server refused the connection for good (${ev.reason || "no reason given"}).`,
+            ev.reason || "forbidden",
+            403,
+          );
+    }
     if (ev.code !== TOKEN_EXPIRED || this.#renewable) return null;
     return ev.reason === "token_revoked"
       ? new ChatError(
@@ -2040,6 +2411,18 @@ export class ChatClient {
         );
   }
 
+  /**
+   * Stops for good, as #fail, ends everything a disconnect() ends, and tells the `error`
+   * listeners.
+   */
+  #stopFor(e: ChatError): ChatError {
+    const failure = this.#fail(e);
+    // disconnect() runs to its end at once: it awaits nothing.
+    void this.disconnect();
+    notify(this.#listeners.error, failure);
+    return failure;
+  }
+
   /** Stops for good: no reconnect, and queued sends, later sends and connects reject with `e`. */
   #fail(e: ChatError): ChatError {
     this.#stopped = true;
@@ -2052,8 +2435,11 @@ export class ChatClient {
     return e;
   }
 
-  /** Waits `ms`, or less when reconnectNow() ends the wait. */
-  #backoffWait(ms: number): Promise<void> {
+  /**
+   * Waits `ms`, or less when disconnect() ends the wait. reconnectNow() ends it too, unless
+   * it is a wait the server asked for.
+   */
+  #backoffWait(ms: number, advised = false): Promise<void> {
     let end: (() => void) | null = null;
     return new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, ms);
@@ -2061,10 +2447,12 @@ export class ChatClient {
         clearTimeout(timer);
         resolve();
       };
-      this.#endBackoff = end;
+      if (advised) this.#endAdvisedWait = end;
+      else this.#endBackoff = end;
     }).finally(() => {
       // A newer reconnect loop's wait may hold the slot by now; only this wait's own goes.
       if (this.#endBackoff === end) this.#endBackoff = null;
+      if (this.#endAdvisedWait === end) this.#endAdvisedWait = null;
     });
   }
 
@@ -2075,7 +2463,7 @@ export class ChatClient {
       const advised = this.#advisedWaitMs;
       this.#advisedWaitMs = null;
       if (advised === null) await this.#backoffWait(backoffMs(this.#attempt++));
-      else await new Promise((r) => setTimeout(r, Math.min(advised, MAX_BACKOFF_MS)));
+      else await this.#backoffWait(Math.min(advised, MAX_BACKOFF_MS), true);
       // disconnect(), connect() or a newer reconnect loop during the wait decides instead.
       // A token function that failed leaves the state at connecting: this loop retries it.
       if (this.#stopped || run !== this.#reconnectRun) return;
@@ -2085,11 +2473,8 @@ export class ChatClient {
         // A token function whose server refuses the user as deactivated, or the
         // environment as being deleted, never succeeds, so stop as a 4003 close does; any
         // other failure keeps trying.
-        if (e instanceof ChatError && STOPPING_CODES.has(e.code) && !this.#stopped) {
-          const failure = this.#fail(e);
-          this.#setState("offline");
-          for (const fn of this.#listeners.error) fn(failure);
-        }
+        if (e instanceof ChatError && STOPPING_CODES.has(e.code) && !this.#stopped)
+          this.#stopFor(e);
       }
     }
   }
@@ -2222,6 +2607,31 @@ export class ChatClient {
           ?.receiveTyping({ conversationId: d.conversation_id, userId: d.user_id, state: d.state });
         return;
       }
+      case "message.delta": {
+        const d = frame.d as WireDelta;
+        this.#conversations.get(d.conversation_id)?.receiveDelta({
+          conversationId: d.conversation_id,
+          messageId: d.message_id,
+          offset: d.offset,
+          text: d.text,
+        });
+        return;
+      }
+      case "agent_status": {
+        const d = frame.d as WireAgentStatus;
+        this.#conversations.get(d.conversation_id)?.receiveAgentStatus(
+          d.state === null
+            ? { messageId: d.message_id, state: null }
+            : {
+                conversationId: d.conversation_id,
+                messageId: d.message_id,
+                userId: d.user_id,
+                state: d.state,
+                label: d.label,
+              },
+        );
+        return;
+      }
       case "inbox.updated":
         this.#inbox.receive(frame.d as WireInboxUpdate);
         return;
@@ -2246,16 +2656,70 @@ export class ChatClient {
     }
   }
 
-  #startHeartbeat(ms: number) {
+  /**
+   * Pings `ws` every `ms`. Core answers each ping with a pong, so a socket that heard
+   * nothing in the interval since the last ping is half-open, as after a network change
+   * the device did not notice: it is dropped, and the client reconnects.
+   */
+  #startHeartbeat(ws: SocketLike, ms: number) {
     this.#stopHeartbeat();
     // Each poll shows the session is alive; a ping would only add a request.
     if (this.#transport.mode === "long_poll") return;
-    this.#heartbeat = setInterval(() => this.#ws?.send(JSON.stringify({ op: "ping", d: {} })), ms);
+    this.#framesAtPing = null;
+    this.#heartbeat = setInterval(() => {
+      if (this.#ws !== ws) return;
+      if (this.#framesAtPing === this.#frames) {
+        this.#dropDead(ws);
+        return;
+      }
+      this.#framesAtPing = this.#frames;
+      this.#ping(ws);
+    }, ms);
+  }
+
+  /**
+   * Sends a ping with a ref: Core drops a frame it refuses under the socket's limit when
+   * it has no ref to answer, so a ping without one could go unanswered on a
+   * live socket, which would then be dropped as dead. With a ref, a refused ping is
+   * answered with `rate_limited`, which counts as a frame heard.
+   */
+  #ping(ws: SocketLike) {
+    ws.send(JSON.stringify({ op: "ping", ref: String(this.#nextRef++), d: {} }));
   }
 
   #stopHeartbeat() {
     if (this.#heartbeat) clearInterval(this.#heartbeat);
     this.#heartbeat = null;
+    if (this.#aliveCheck) clearTimeout(this.#aliveCheck);
+    this.#aliveCheck = null;
+  }
+
+  /**
+   * After a network change on a socket that looks connected: pings it, and drops it when
+   * nothing comes back within LIVENESS_CHECK_MS, instead of waiting for the heartbeat.
+   */
+  #checkAlive() {
+    const ws = this.#ws;
+    if (this.#state !== "connected" || ws === null || this.#transport.mode === "long_poll") return;
+    if (this.#aliveCheck !== null) return;
+    const before = this.#frames;
+    this.#ping(ws);
+    this.#aliveCheck = setTimeout(() => {
+      this.#aliveCheck = null;
+      if (this.#ws === ws && this.#frames === before) this.#dropDead(ws);
+    }, LIVENESS_CHECK_MS);
+  }
+
+  /**
+   * Treats `ws` as closed now: a half-open socket may take minutes to report its close,
+   * and its close handler starts the reconnect.
+   */
+  #dropDead(ws: SocketLike) {
+    const onclose = ws.onclose;
+    ws.onclose = null;
+    ws.onmessage = null;
+    ws.close(1000);
+    onclose?.({ code: 1006, reason: "" });
   }
 }
 
@@ -2273,10 +2737,23 @@ export class ConversationHandle {
   #start: Start = { state: "none", earliest: null };
   /** The latest load(), which gives a handle with no position its start. */
   #pageLoad: Promise<unknown> | null = null;
-  /** Sends made before this handle had a start: it waits for their messages. */
-  readonly #earlySends = new Set<Promise<unknown>>();
+  /**
+   * The clientMessageIds of sends made before this handle had a start, until their
+   * messages are emitted: one whose answer comes after a later message was shown is
+   * emitted then, below the position, rather than dropped as history.
+   */
+  readonly #earlySends = new Set<string>();
+  /**
+   * Pushed messages past the end of history, by seq: emitted in order once history
+   * reaches the seq before each (see #retryLagging).
+   */
+  readonly #lagging = new Map<number, Message>();
+  /** The connection whose catch-ups retry for #lagging, or null while none does. */
+  #laggingFor: number | null = null;
   /** The latest version held of each message, to drop a change already held. */
   readonly #versions = new Map<string, number>();
+  /** The pages of history after a seq being read, for #pageAfter. */
+  readonly #pagesAfter = new Map<number, Promise<MessagePage>>();
   /** The text and metadata of each message at the version held, for an edit's base. */
   readonly #bases = new Map<string, EditBase>();
   /**
@@ -2311,6 +2788,9 @@ export class ConversationHandle {
   /** The turn of the last send still looking up its quote, which later sends wait for. */
   #quoting: Promise<void> | null = null;
   #state: ConversationState | null = null;
+  #composer: Composer | null = null;
+  /** The composer's draft saves, in order; close() waits for them as for #saving. */
+  #draftSaving: Promise<void> = Promise.resolve();
   readonly #listeners: { [E in keyof ConversationEvents]: Set<Listener<ConversationEvents[E]>> } = {
     "message.new": new Set(),
     "message.updated": new Set(),
@@ -2320,6 +2800,8 @@ export class ConversationHandle {
     "member.read": new Set(),
     "member.delivered": new Set(),
     typing: new Set(),
+    "message.delta": new Set(),
+    "agent.status": new Set(),
     "conversation.updated": new Set(),
     "conversation.deleted": new Set(),
     "history.reset": new Set(),
@@ -2344,11 +2826,42 @@ export class ConversationHandle {
   /** The store writes of this handle, in order; each waits for the one before it. */
   #saving: Promise<void> = Promise.resolve();
   /** Set at sign-out, or when a newer client takes the store over: the handle saves nothing more. */
-  #closed = false;
-  /** A store write failed: the position saved stays where the store holds every message. */
+  #closedHere = false;
+  /**
+   * Closed here, or the client's store was taken over by a newer client: a released handle
+   * is out of the client when that happens, so it reads this from the client.
+   */
+  get #closed(): boolean {
+    return this.#closedHere || this.client.storeTakenOver;
+  }
+  set #closed(closed: boolean) {
+    this.#closedHere = closed;
+  }
+  /** The uses retain() holds; the last one to end frees the handle. */
+  #uses = 0;
+  /** Released while writes of the conversation were in flight: freed once they settle. */
+  #freeWhenIdle = false;
+  /**
+   * Freed by release() or the end of its last use: out of the client, so nothing reaches
+   * it, and it saves nothing more until a retain() opens it again.
+   */
+  #released = false;
+  /**
+   * A deletion of what the store holds failed: the store may mix two histories, so no
+   * position is saved again in this run.
+   */
   #writeFailed = false;
+  /**
+   * The message writes queued or failed, oldest first; each is tried again before any
+   * newer one, and no position is saved while one waits (see #save).
+   */
+  #unsaved: ((store: ChatStore) => Promise<void>)[] = [];
   /** A position restored from the store, not checked yet against the server's history. */
   #checkHistory = false;
+  /** Listeners added with on(), which ConversationState's own do not count in. */
+  #externalListeners = 0;
+  /** Whether a UI subscribes to the handle's ConversationState. */
+  #stateObserved = false;
   /**
    * When this device last sent a typing `start`, on the monotonic clock, so a change of
    * the wall clock cannot hold starts back; null before the first one.
@@ -2370,6 +2883,12 @@ export class ConversationHandle {
    * followed by its own `member.delivered`, which an app drawing delivery needs.
    */
   readonly #receipts = new Map<string, { read: number; delivered: number }>();
+  /** The two highest receipts of each kind, for status(); null after one moved. */
+  #highest: { read: TopTwo; delivered: TopTwo } | null = null;
+  /** The AI replies streaming here: their text so far and their agents' status. */
+  readonly #live = new LiveReplies();
+  /** The replies a sync is on its way for, so a burst of gaps asks once. */
+  readonly #syncing = new Set<string>();
 
   constructor(
     readonly id: string,
@@ -2379,8 +2898,9 @@ export class ConversationHandle {
     this.#closed = client.signedOut;
     this.#restored = this.#restore();
     this.#queue = this.#restored;
-    // After sign-out there is no user to read the conversation for.
-    if (!this.#closed)
+    // After sign-out there is no user to read the conversation for. A client a newer one
+    // took the store from (#closed through storeTakenOver) still reads it from the server.
+    if (!client.signedOut)
       this.#enqueue(client.connection, async () => {
         await this.#begin();
       });
@@ -2397,6 +2917,8 @@ export class ConversationHandle {
       this.#closed = true;
       return;
     }
+    // A released handle of this conversation may still be saving, a deletion included.
+    await this.client.releasedSaves(this.id);
     let saved: SyncPosition | null;
     try {
       saved = await this.client.store.position(this.id);
@@ -2455,38 +2977,151 @@ export class ConversationHandle {
   }
 
   /**
+   * Marks a use of this handle, such as a screen showing the conversation, until the
+   * returned function is called. When the last use ends, the handle is freed as by
+   * release(). The React hooks hold one while a component shows the conversation, so a
+   * handle your own code keeps while they may unmount needs a use of its own.
+   *
+   * A use of a handle already freed opens it again and catches up on what it missed (its
+   * messages, and the conversation read again for updates, receipts and a deletion),
+   * unless `client.conversation(id)` has given out a newer handle since: that one then
+   * hears the conversation, and this one stays freed.
+   */
+  retain(): () => void {
+    this.#uses++;
+    this.#freeWhenIdle = false;
+    if (this.#released && this.client.reopenHandle(this)) {
+      this.#released = false;
+      this.catchUp();
+      void this.#refresh();
+    }
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      if (--this.#uses === 0) this.#free();
+    };
+  }
+
+  /**
+   * Frees the handle once nothing uses it and the writes of the conversation in flight
+   * have settled: now, or when the last retain() ends or the last of those writes
+   * settles. A long session that opens many conversations calls it when one closes, as
+   * the client keeps every handle it gave out until then. A freed handle hears nothing
+   * more: no events, no catch-up, no saves to the store. Its writes and reads still work,
+   * but their events reach the conversation's newer handle: the next
+   * `client.conversation(id)` gives one, which reads the conversation again.
+   */
+  release(): void {
+    if (this.#uses === 0) this.#free();
+  }
+
+  #free() {
+    if (this.#released) return;
+    // The outcomes of writes in flight reach only the handle the client holds: the handle
+    // that shows them as pending stays until they settle.
+    if (this.client.writesBusy(this.id)) {
+      this.#freeWhenIdle = true;
+      return;
+    }
+    this.#released = true;
+    this.stopTyping();
+    this.endTyping();
+    this.client.forgetHandle(this, this.#saving);
+  }
+
+  /**
+   * Reads the conversation again for a handle opened again: while it was freed, no update,
+   * deletion or receipt reached it. One that cannot be read now waits for the next.
+   */
+  async #refresh() {
+    try {
+      this.receiveUpdate(await this.get());
+    } catch (e) {
+      if (e instanceof ChatError && e.code === "not_found") this.receiveDeleted();
+    }
+  }
+
+  /** @internal After each outcome of a write of this conversation. */
+  writesMoved() {
+    if (!this.#freeWhenIdle || this.#uses > 0) return;
+    // The outcome's own steps, such as a send's message.new and the save of its message,
+    // run on this handle's queue: the handle is freed after them, or they would save nothing.
+    const free = () => {
+      if (!this.#freeWhenIdle || this.#uses > 0) return;
+      this.#freeWhenIdle = false;
+      this.#free();
+    };
+    void this.#queue.then(free, free);
+  }
+
+  /**
    * @internal At sign-out, or when a newer client takes the store over: saves nothing
    * more, and resolves once the saves queued are done.
    */
   close(): Promise<void> {
     this.#closed = true;
-    return this.#saving;
+    return Promise.all([this.#saving, this.#draftSaving]).then(() => undefined);
   }
 
   /**
    * Queues a store write, then saves the position as it is now, so the store never holds
-   * a position past messages it did not save.
+   * a position past messages it did not save. Catch-up continues after the saved
+   * position, so a position saved past a failed write would leave its messages out of the
+   * store for good: a failed message write is tried again before the next one, and the
+   * position waits until it lands. The store copies keep only newer versions, so a write
+   * tried late never undoes a newer one. A failed deletion of the conversation is not
+   * tried again, as it would delete what was saved since: no position is saved after it,
+   * and the next run catches up from the last one saved.
    */
-  #save(write?: (store: ChatStore) => Promise<void>) {
+  #save(write?: (store: ChatStore) => Promise<void>, deletes = false) {
     if (this.#closed) return;
+    // A freed handle saves nothing, but the steps it had queued still move its position: a
+    // position saved once a retain() opens it again would pass the writes skipped here and
+    // leave them out of the store for good, so none is saved again in this run.
+    if (this.#released) {
+      if (write) this.#writeFailed = true;
+      return;
+    }
     const at = this.#position;
     const feedVersion = this.#feedVersion;
     const position = at === null || feedVersion === null ? null : { lastSeq: at, feedVersion };
     const store = this.client.store;
+    // The deletion forgets what the store held: a write of that history still waiting to
+    // be tried again would put its messages back after it. Emptied in place, so a save
+    // queued before the deletion finds none of them; the writes queued after it go in a
+    // list of their own, which no save queued before the deletion runs, as the deletion
+    // would then remove them after they landed.
+    if (deletes) {
+      this.#unsaved.length = 0;
+      this.#unsaved = [];
+    }
+    const unsaved = this.#unsaved;
+    if (write && !deletes) unsaved.push(write);
     this.#saving = this.#saving
       .then(async () => {
-        try {
-          if (write) await write(store);
-        } catch (e) {
-          // Catch-up continues after the saved position, so a position saved past this
-          // write would leave its messages out of the store for good. The store keeps the
-          // last position it holds everything up to, and the next run catches up from it.
-          this.#writeFailed = true;
-          throw e;
+        if (deletes && write)
+          try {
+            await write(store);
+          } catch (e) {
+            this.#writeFailed = true;
+            throw e;
+          }
+        for (let next = unsaved[0]; next !== undefined; next = unsaved[0]) {
+          await next(store);
+          // A deletion during the write emptied the list: the head is no longer this write.
+          if (unsaved[0] === next) unsaved.shift();
         }
         if (position && !this.#writeFailed) await store.savePosition(this.id, position);
       })
-      .catch((e: unknown) => this.client.reportStoreError(e));
+      .catch((e: unknown) => {
+        // A store that keeps failing holds no more than these in memory.
+        if (this.#unsaved.length > MAX_UNSAVED_WRITES) {
+          this.#unsaved.length = 0;
+          this.#writeFailed = true;
+        }
+        this.client.reportStoreError(e);
+      });
   }
 
   /**
@@ -2524,8 +3159,34 @@ export class ConversationHandle {
     fn: Listener<ConversationEvents[E]>,
   ): () => void {
     const listeners: Set<Listener<ConversationEvents[E]>> = this.#listeners[event];
+    if (!listeners.has(fn)) this.#externalListeners++;
+    listeners.add(fn);
+    return () => {
+      if (listeners.delete(fn)) this.#externalListeners--;
+    };
+  }
+
+  /**
+   * @internal on() for ConversationState, whose listeners stay after its view unmounts, so
+   * they do not count as observing the conversation.
+   */
+  onInternal<E extends keyof ConversationEvents>(
+    event: E,
+    fn: Listener<ConversationEvents[E]>,
+  ): () => void {
+    const listeners: Set<Listener<ConversationEvents[E]>> = this.#listeners[event];
     listeners.add(fn);
     return () => listeners.delete(fn);
+  }
+
+  /** @internal Whether an on() listener or a ConversationState subscriber observes the handle. */
+  get isObserved(): boolean {
+    return this.#externalListeners > 0 || this.#stateObserved;
+  }
+
+  /** @internal ConversationState's subscribers went from none to some, or back. */
+  setStateObserved(observed: boolean) {
+    this.#stateObserved = observed;
   }
 
   /**
@@ -2538,12 +3199,66 @@ export class ConversationHandle {
     return this.#state;
   }
 
+  /**
+   * The conversation's message box: its text, the message it replies to, the one being
+   * edited and the files to attach, with submit() to send. Its draft is kept in the
+   * client's store. Call its `start()` when the box shows.
+   */
+  get composer(): Composer {
+    this.#composer ??= new Composer({
+      id: this.id,
+      send: (m) => this.send(m),
+      queued: async (id) => (await this.pending()).some((l) => l.clientMessageId === id),
+      edit: (messageId, e) => this.edit(messageId, e),
+      draft: async () => {
+        await this.#restored;
+        const store = this.client.store;
+        if (this.#closed || store.draft === undefined) return null;
+        // A store opened from a promise answers undefined when it keeps no drafts.
+        const saved = (await store.draft(this.id)) ?? null;
+        // Signed out, or a newer client took the store over, during the read: what the
+        // store answered may be the next user's, as for stored().
+        if (saved === null || this.#closed) return null;
+        if (saved.replyTo === null) return saved;
+        // The quote was saved as it was then: a newer one held here (the parent edited or
+        // deleted since) shows in its place.
+        const now = await this.#quoteFor(saved.replyTo.id).catch(() => null);
+        if (this.#closed) return null;
+        return now !== null && !now.unavailable && isNewerQuote(now, saved.replyTo)
+          ? { ...saved, replyTo: now }
+          : saved;
+      },
+      saveDraft: (draft) => {
+        // Chained, so close() at sign-out waits for a save under way and none lands after
+        // the store is cleared, and saves land in the order they were made.
+        const saving = this.#draftSaving.then(async () => {
+          await this.#restored;
+          const store = this.client.store;
+          if (this.#closed || store.saveDraft === undefined) return;
+          await store.saveDraft(this.id, draft);
+        });
+        this.#draftSaving = saving.catch(() => undefined);
+        return saving;
+      },
+    });
+    return this.#composer;
+  }
+
+  /**
+   * @internal The conversation as the client's inbox holds it, with the user's own queued
+   * reads and unread marks applied, or null when the inbox holds none. No request.
+   */
+  heldConversation(): Conversation | null {
+    return this.client.inbox.get(this.id)?.conversation ?? null;
+  }
+
   /** The conversation, with your own member's private state and its latest message. */
   async get(): Promise<Conversation> {
     const c = toConversation(
-      await this.client.rest<S["Conversation"]>("GET", `/conversations/${this.id}`),
+      await this.client.rest<S["Conversation"]>("GET", apiPath`/conversations/${this.id}`),
     );
-    this.#learnReceipts(c);
+    // A status shown from the receipts moves with them.
+    if (this.#learnReceipts(c)) this.#state?.receiptsLearned();
     return c;
   }
 
@@ -2557,22 +3272,28 @@ export class ConversationHandle {
    */
   status(m: Message | LocalMessage): MessageStatus {
     if (!("seq" in m)) return m.status;
-    let status: MessageStatus = "sent";
-    for (const [userId, told] of this.#receipts) {
-      if (userId === m.senderId) continue;
-      if (told.read >= m.seq) return "read";
-      if (told.delivered >= m.seq) status = "delivered";
-    }
-    return status;
+    // A list shows the status of every message on each receipt: the two highest receipts
+    // of each kind answer for any sender, so a large group costs no scan per message.
+    this.#highest ??= highestReceipts(this.#receipts);
+    const { read, delivered } = this.#highest;
+    if (othersHighest(read, m.senderId) >= m.seq) return "read";
+    if (othersHighest(delivered, m.senderId) >= m.seq) return "delivered";
+    return "sent";
   }
 
-  /** Keeps the members' receipts a conversation carries, without emitting them. */
-  #learnReceipts(c: Conversation) {
+  /**
+   * Keeps the members' receipts a conversation carries, without emitting them as receipt
+   * events; whether any moved.
+   */
+  #learnReceipts(c: Conversation): boolean {
+    let moved = false;
     for (const member of c.members) {
       const told = this.#receiptsOf(member.userId);
+      if (member.readSeq > told.read || member.deliveredSeq > told.delivered) moved = true;
       told.read = Math.max(told.read, member.readSeq);
       told.delivered = Math.max(told.delivered, member.deliveredSeq);
     }
+    return moved;
   }
 
   /**
@@ -2681,7 +3402,7 @@ export class ConversationHandle {
     return toMemberPage(
       await this.client.rest<S["MemberPage"]>(
         "GET",
-        `/conversations/${this.id}/members${query(q)}`,
+        apiPath`/conversations/${this.id}/members` + query(q),
       ),
     );
   }
@@ -2738,7 +3459,7 @@ export class ConversationHandle {
    */
   async leave(): Promise<void> {
     await this.client.onlineOnly(() =>
-      this.client.rest<null>("POST", `/conversations/${this.id}/leave`),
+      this.client.rest<null>("POST", apiPath`/conversations/${this.id}/leave`),
     );
   }
 
@@ -2892,7 +3613,8 @@ export class ConversationHandle {
   }
 
   /**
-   * Sends a message: a text, attachments or both. `parentMessageId` makes it a reply to a
+   * Sends a message: a text, attachments or both, or a `customType` with its content in
+   * `metadata`, such as a shared location. `parentMessageId` makes it a reply to a
    * message of this conversation you can see. `mentionedUserIds` (up to 25 members) and
    * `mentionAll` (owners and admins only) mention members: they count it in their
    * `mentionCount`, and it pushes to them even when they chose `notify` `mentions`.
@@ -2914,11 +3636,11 @@ export class ConversationHandle {
       skipLinkPreview?: boolean;
     },
   ): Promise<Message> {
-    const sending = this.#send(m);
+    const clientMessageId = m.clientMessageId ?? uuidv7();
+    const sending = this.#send({ ...m, clientMessageId });
     if (this.#position === null) {
-      this.#earlySends.add(sending);
-      const settled = () => this.#earlySends.delete(sending);
-      void sending.then(settled, settled);
+      this.#earlySends.add(clientMessageId);
+      void sending.catch(() => this.#earlySends.delete(clientMessageId));
     }
     return sending;
   }
@@ -2947,6 +3669,7 @@ export class ConversationHandle {
       mentionAll: m.mentionAll ?? false,
       metadata: m.metadata ?? {},
       ...(m.skipLinkPreview ? { skipLinkPreview: true } : {}),
+      ...(m.customType !== undefined ? { customType: m.customType } : {}),
       // Where the send shows if it fails: after the newest message the user could see.
       afterSeq: this.#position,
     };
@@ -3022,7 +3745,9 @@ export class ConversationHandle {
    * edit, delete or reaction of a reply just sent finds it queued, and the queue keeps the
    * order of the calls.
    */
-  async #enqueueInTurn(w: Exclude<QueuedWrite, QueuedMark>): Promise<Message | null> {
+  async #enqueueInTurn(
+    w: Exclude<QueuedWrite, QueuedMark | QueuedReadAll>,
+  ): Promise<Message | null> {
     if (this.#quoting !== null) await this.#quoting;
     return this.client.enqueue(w);
   }
@@ -3051,7 +3776,9 @@ export class ConversationHandle {
   /**
    * Edits one of your own messages: its text, its metadata or both, as the
    * environment's `messageEditMode` allows; the pre-send hook decides on the edit as on a new message.
-   * The edit is queued like a send. An edit of a send still queued rewrites it; one of a
+   * The edit is queued like a send. An edit of a send still queued rewrites it, and one of a
+   * refused send rewrites it and sends it again, as retry() does: the edit settles with
+   * that send, rejecting if it is refused again or discarded. An edit of a
    * stored message carries the version you hold, so it never overwrites a newer edit, and
    * a key that makes a replay apply once. Shown at once: `handle.state` shows the edit on
    * the message while it waits (see `edit.pending`). Resolves with the message after the
@@ -3183,8 +3910,8 @@ export class ConversationHandle {
   }
 
   /**
-   * Queues a failed write again, in its place: a send by its clientMessageId. Resolves
-   * false when no write of that id has failed.
+   * Queues a failed write of this conversation again, in its place: a send by its
+   * clientMessageId. Resolves false when no write of this conversation by that id has failed.
    */
   retry(writeId: string): Promise<boolean> {
     // A failed send retried and failed again shows where it was retried, not where it was
@@ -3193,13 +3920,14 @@ export class ConversationHandle {
   }
 
   /**
-   * Drops a queued or failed write; dropping a send drops the writes about it too, and
-   * comes as `message.unsent`. Resolves false when none waits by that id: a write on the
-   * wire can no longer be dropped, nor a send the server may already hold (its answer was
-   * lost), which its answer or catch-up shows instead.
+   * Drops a queued or failed write of this conversation; dropping a send drops the writes
+   * about it too, and comes as `message.unsent`. Resolves false when none of this
+   * conversation waits by that id: a write on the wire can no longer be dropped, nor a
+   * send the server may already hold (its answer was lost), which its answer or catch-up
+   * shows instead.
    */
   discard(writeId: string): Promise<boolean> {
-    return this.client.discardWrite(writeId);
+    return this.client.discardWrite(writeId, this.id);
   }
 
   /** The version and content an edit of `messageId` is made on: the newest you know. */
@@ -3220,20 +3948,20 @@ export class ConversationHandle {
   /** @internal A queued write changed state. */
   writeChanged(w: QueuedWrite) {
     if (w.kind === "reaction" && w.state !== "failed")
-      callOutsideQueue(this.#listeners["reaction.pending"], toPendingReaction(w, w.state));
+      notify(this.#listeners["reaction.pending"], toPendingReaction(w, w.state));
     if (w.kind === "delete" && w.state !== "failed")
-      callOutsideQueue(this.#listeners["delete.pending"], toPendingDelete(w, w.state));
+      notify(this.#listeners["delete.pending"], toPendingDelete(w, w.state));
     if (w.kind === "edit" && w.state !== "failed")
-      callOutsideQueue(this.#listeners["edit.pending"], toPendingEdit(w, w.state));
+      notify(this.#listeners["edit.pending"], toPendingEdit(w, w.state));
     if (w.kind !== "send") return;
     const local = toLocal(w);
-    for (const fn of this.#listeners["message.pending"]) fn(local);
+    notify(this.#listeners["message.pending"], local);
   }
 
   /** @internal The server applied a queued reaction; `m` is the message after it. */
   reactionSent(w: QueuedReaction, m: Message) {
     const sent: SentReaction = { writeId: w.id, message: m };
-    callOutsideQueue(this.#listeners["reaction.sent"], sent);
+    notify(this.#listeners["reaction.sent"], sent);
   }
 
   /** @internal The client learned its user from a token: its reactions can show. */
@@ -3245,61 +3973,51 @@ export class ConversationHandle {
   reactionUnsent(w: QueuedReaction) {
     // As it last was: a refused reaction (failed now) was on the wire.
     const last = w.state === "queued" ? "queued" : "sending";
-    callOutsideQueue(this.#listeners["reaction.unsent"], toPendingReaction(w, last));
+    notify(this.#listeners["reaction.unsent"], toPendingReaction(w, last));
   }
 
   /** @internal The server applied a queued delete; `m` is the tombstone. */
   deleteSent(w: QueuedDelete, m: Message) {
     const sent: SentDelete = { writeId: w.id, message: m };
-    callOutsideQueue(this.#listeners["delete.sent"], sent);
+    notify(this.#listeners["delete.sent"], sent);
   }
 
   /** @internal A queued delete left the queue without being applied. */
   deleteUnsent(w: QueuedDelete) {
     // As it last was: a refused delete (failed now) was on the wire.
     const last = w.state === "queued" ? "queued" : "sending";
-    callOutsideQueue(this.#listeners["delete.unsent"], toPendingDelete(w, last));
+    notify(this.#listeners["delete.unsent"], toPendingDelete(w, last));
   }
 
   /** @internal The server applied a queued edit; `m` is the message after it. */
   editSent(w: QueuedEdit, m: Message) {
     const sent: SentEdit = { writeId: w.id, message: m };
-    callOutsideQueue(this.#listeners["edit.sent"], sent);
+    notify(this.#listeners["edit.sent"], sent);
   }
 
   /** @internal A queued edit stopped waiting unapplied: refused, discarded or cancelled. */
   editUnsent(w: QueuedEdit) {
     // As it last was: a refused edit (failed now) was on the wire.
     const last = w.state === "queued" ? "queued" : "sending";
-    callOutsideQueue(this.#listeners["edit.unsent"], toPendingEdit(w, last));
+    notify(this.#listeners["edit.unsent"], toPendingEdit(w, last));
   }
 
   /** @internal A queued send left the queue without being sent. */
   writeRemoved(w: QueuedSend) {
     const local = toLocal(w);
-    for (const fn of this.#listeners["message.unsent"]) fn(local);
+    notify(this.#listeners["message.unsent"], local);
   }
 
   /** @internal The server stored a queued send as `m`. */
   writeSent(w: QueuedSend, m: Message) {
     const sent: SentMessage = { clientMessageId: w.id, message: m };
-    for (const fn of this.#listeners["message.sent"]) {
-      try {
-        fn(sent);
-      } catch (err) {
-        // A listener that throws must not stop the write queue before the send's caller
-        // is answered; its error is still raised, outside the queue.
-        queueMicrotask(() => {
-          throw err;
-        });
-      }
-    }
+    notify(this.#listeners["message.sent"], sent);
   }
 
   /** @internal The server refused a queued write for good. */
   writeFailed(f: FailedWrite) {
     // A listener that throws must not stop the queue before a refused reaction leaves it.
-    callOutsideQueue(this.#listeners["write.failed"], f);
+    notify(this.#listeners["write.failed"], f);
   }
 
   /**
@@ -3318,23 +4036,35 @@ export class ConversationHandle {
       messages.filter((m) => m.conversationId === this.id).map((m) => [m.id, m.seq]),
     );
     const seqs = [...wanted.values()].sort((a, b) => a - b);
-    const renewed: (Message | null)[] = [];
+    const renewed: Message[] = [];
     // Pages of the seq range, from just before the first message wanted to the last.
     let i = 0;
     while (i < seqs.length) {
       const from = (seqs[i] ?? 1) - 1;
       const last = seqs.at(-1) ?? from;
       const page = await this.client.fetchAfter(this.id, from, Math.min(MAX_PAGE, last - from));
-      for (const m of page.data) if (wanted.has(m.id)) renewed.push(this.#renewed(m));
+      const pageRenewed: Message[] = [];
+      try {
+        for (const m of page.data) {
+          if (!wanted.has(m.id)) continue;
+          const updated = this.#renewed(m);
+          if (updated !== null) {
+            pageRenewed.push(updated);
+            renewed.push(updated);
+          }
+        }
+      } finally {
+        if (pageRenewed.length > 0) this.#save((store) => store.saveChanges(pageRenewed));
+      }
       const end = page.data.at(-1)?.seq ?? last;
       while (i < seqs.length && (seqs[i] ?? 0) <= end) i++;
       if (page.data.length === 0) break;
     }
-    return renewed.filter((m): m is Message => m !== null);
+    return renewed;
   }
 
   /**
-   * A message read again for its links: held, saved and emitted when it is the version
+   * A message read again for its links: held and emitted when it is the version
    * held. A newer version is left to delivery, which emits it as its own change (a delete
    * as `message.deleted`, a reaction as `reaction.added`); holding it here would drop that.
    */
@@ -3343,8 +4073,7 @@ export class ConversationHandle {
     const held = this.#versions.get(m.id);
     if (held === undefined || m.version !== held || this.#closed) return null;
     this.#hold(m);
-    for (const fn of this.#listeners["message.updated"]) fn(m);
-    this.#save((store) => store.saveChanges([m]));
+    notify(this.#listeners["message.updated"], m);
     return m;
   }
 
@@ -3357,7 +4086,7 @@ export class ConversationHandle {
     const m = toMessage(
       await this.client.rest<WireMessage>(
         "DELETE",
-        `/conversations/${this.id}/messages/${encodeURIComponent(messageId)}/link_preview`,
+        apiPath`/conversations/${this.id}/messages/${messageId}/link_preview`,
       ),
     );
     // The removal takes the message to a new version: the next edit is made on it.
@@ -3378,7 +4107,7 @@ export class ConversationHandle {
     return toOpenedAttachment(
       await this.client.rest<S["OpenedAttachment"]>(
         "POST",
-        `/conversations/${this.id}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/views`,
+        apiPath`/conversations/${this.id}/messages/${messageId}/attachments/${attachmentId}/views`,
       ),
     );
   }
@@ -3403,7 +4132,7 @@ export class ConversationHandle {
     const m = toMessage(
       await this.client.rest<WireMessage>(
         "POST",
-        `/conversations/${this.id}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/views/close`,
+        apiPath`/conversations/${this.id}/messages/${messageId}/attachments/${attachmentId}/views/close`,
         undefined,
         keyed(opts),
       ),
@@ -3424,7 +4153,7 @@ export class ConversationHandle {
     return toReport(
       await this.client.rest<S["Report"]>(
         "POST",
-        `/conversations/${this.id}/reports`,
+        apiPath`/conversations/${this.id}/reports`,
         reportBody(input),
       ),
     );
@@ -3509,6 +4238,138 @@ export class ConversationHandle {
     this.client.sendNow("typing", { conversation_id: this.id, state: "stop" });
   }
 
+  /**
+   * Stops an AI reply streaming in this conversation, as a member may: it ends
+   * with the text so far, as `stopped`, and the agent's server is told to stop its model.
+   * Resolves with the reply's stored message, which also comes as `message.updated` (or
+   * `message.deleted`, for a reply stopped before its first text). Goes over the socket when
+   * connected, else as a request; a reply that already ended resolves with how it ended.
+   */
+  async stopReply(message: string | Pick<Message, "id">): Promise<Message> {
+    const messageId = typeof message === "string" ? message : message.id;
+    const replyId = replyIdOf({ conversationId: this.id, id: messageId });
+    let answer: ReplyAnswer;
+    try {
+      answer =
+        this.client.state === "connected"
+          ? ((await this.client.sendFrameNow("stop_reply", { reply_id: replyId })) as ReplyAnswer)
+          : await this.client.rest<ReplyAnswer>(
+              "POST",
+              apiPath`/replies/${replyId}/stop`,
+              undefined,
+              {
+                headers: { "Idempotency-Key": uuidv4() },
+                keyGenerated: true,
+              },
+            );
+    } catch (e) {
+      // Ended first, by its server, another member or a stop whose answer was lost.
+      if (!(e instanceof ChatError && e.code === "reply_ended")) throw e;
+      answer = await this.client.rest<S["Reply"]>("GET", apiPath`/replies/${replyId}`);
+    }
+    const ended = this.#replyAnswered(messageId, answer);
+    if (ended === null)
+      throw new ChatError("The reply is still streaming.", "reply_streaming", 409);
+    return ended;
+  }
+
+  /**
+   * @internal The text so far of the AI reply in message `messageId` while it streams, as
+   * the deltas and syncs brought it, or undefined.
+   */
+  streamed(messageId: string): string | undefined {
+    return this.#live.text(messageId);
+  }
+
+  /** @internal What each streaming reply's agent is doing, oldest reply first. */
+  agentStatuses(): readonly AgentStatus[] {
+    return this.#live.statuses();
+  }
+
+  /** @internal Called for every message.delta frame of this conversation. */
+  receiveDelta(d: MessageDelta) {
+    const r = this.#live.delta(d);
+    if (r.kind === "grew") notify(this.#listeners["message.delta"], r.delta);
+    else if (r.kind === "gap") this.#syncReply(d.messageId);
+  }
+
+  /** @internal Called for every agent_status frame of this conversation. */
+  receiveAgentStatus(s: AgentStatus | { messageId: string; state: null }) {
+    if (!this.#live.status(s)) return;
+    this.#tellStatus(s.messageId);
+  }
+
+  #tellStatus(messageId: string) {
+    const status = this.#live.statuses().find((x) => x.messageId === messageId) ?? null;
+    notify(this.#listeners["agent.status"], { conversationId: this.id, messageId, status });
+  }
+
+  /**
+   * Asks for the text so far of the reply in `messageId`, once at a time: over
+   * the socket, which sends it on the next connection when there is none now. A sync that
+   * fails leaves the reply as held; the next gap or connection asks again.
+   */
+  #syncReply(messageId: string) {
+    if (this.#closed || this.#syncing.has(messageId)) return;
+    this.#syncing.add(messageId);
+    const replyId = replyIdOf({ conversationId: this.id, id: messageId });
+    void this.client
+      .sendFrame("reply_sync", { reply_id: replyId })
+      .then((answer) => {
+        this.#replyAnswered(messageId, answer as ReplyAnswer);
+      })
+      .catch((e: unknown) => {
+        // No such reply for this member: it is gone, and its message's change says how.
+        if (e instanceof ChatError && e.code === "not_found") this.#endReply(messageId);
+      })
+      .finally(() => this.#syncing.delete(messageId));
+  }
+
+  /**
+   * Takes what the server answered about a reply: its text so far while it streams (null
+   * returned), or its stored message once it ended, applied as a change and returned.
+   */
+  #replyAnswered(messageId: string, r: ReplyAnswer): Message | null {
+    if ("state" in r && r.state === "streaming") {
+      const { delta, statusChanged } = this.#live.synced(
+        this.id,
+        messageId,
+        r.text ?? "",
+        r.length ?? 0,
+        r.status ?? null,
+      );
+      if (delta !== null) notify(this.#listeners["message.delta"], delta);
+      if (statusChanged) this.#tellStatus(messageId);
+      return null;
+    }
+    if (r.message === undefined) return null;
+    const m = toMessage(r.message);
+    this.receiveChange(m.deletedAt === null ? "message.updated" : "message.deleted", m);
+    return m;
+  }
+
+  /** Ends the reply in `m` once it no longer streams, if it was one. */
+  #settleReply(m: Message) {
+    if ((m.stream !== null || this.#live.has(m.id)) && (!isStreaming(m) || m.deletedAt !== null))
+      this.#endReply(m.id);
+  }
+
+  #endReply(messageId: string) {
+    if (this.#live.end(messageId))
+      notify(this.#listeners["agent.status"], { conversationId: this.id, messageId, status: null });
+  }
+
+  /** Ends every reply here, when none can stream on: their changes say how each ended. */
+  #endReplies() {
+    for (const id of this.#live.ids()) this.#endReply(id);
+  }
+
+  /** Clears every reply's status here, keeping its text until its change says how it ended. */
+  #quietReplies() {
+    for (const id of this.#live.ids())
+      if (this.#live.status({ messageId: id, state: null })) this.#tellStatus(id);
+  }
+
   /** @internal Called for every typing frame of this conversation. */
   receiveTyping(t: TypingEvent) {
     const pending = this.#typingExpiry.get(t.userId);
@@ -3530,7 +4391,7 @@ export class ConversationHandle {
   }
 
   #emitTyping(t: TypingEvent) {
-    for (const fn of this.#listeners.typing) fn(t);
+    notify(this.#listeners.typing, t);
   }
 
   /** @internal Ends every member's typing here now, when no frame about it can come. */
@@ -3547,7 +4408,7 @@ export class ConversationHandle {
     const told = this.#receiptsOf(r.userId);
     if (r.seq <= told.delivered) return;
     told.delivered = r.seq;
-    for (const fn of this.#listeners["member.delivered"]) fn(r);
+    notify(this.#listeners["member.delivered"], r);
   }
 
   /** @internal Called for every member.read. */
@@ -3555,10 +4416,12 @@ export class ConversationHandle {
     const told = this.#receiptsOf(r.userId);
     if (r.seq <= told.read) return;
     told.read = r.seq;
-    for (const fn of this.#listeners["member.read"]) fn(r);
+    notify(this.#listeners["member.read"], r);
   }
 
   #receiptsOf(userId: string) {
+    // The caller may move it.
+    this.#highest = null;
     let told = this.#receipts.get(userId);
     if (!told) {
       told = { read: 0, delivered: 0 };
@@ -3569,10 +4432,16 @@ export class ConversationHandle {
 
   /** @internal Called for every conversation.updated frame of this conversation. */
   receiveUpdate(c: Conversation) {
-    // A conversation that is not active takes no typing, so no stop for it can come.
-    if (c.state !== "active") this.endTyping();
-    for (const fn of this.#listeners["conversation.updated"]) fn(c);
+    // A conversation that is not active takes no typing, so no stop for it can come. Its
+    // replies end after the pre-send hook, and those ends come as changes: until then each
+    // keeps its text so far, and only its agent's status clears.
+    if (c.state !== "active") {
+      this.endTyping();
+      this.#quietReplies();
+    }
+    // First, so a listener that reads status() sees the receipts the update carries.
     this.#learnReceipts(c);
+    notify(this.#listeners["conversation.updated"], c);
     const connection = this.client.connection;
     this.#enqueue(connection, () => this.#follow(c.version, connection));
   }
@@ -3580,11 +4449,14 @@ export class ConversationHandle {
   /** @internal Called for the conversation.deleted frame of this conversation. */
   receiveDeleted() {
     this.endTyping();
-    for (const fn of this.#listeners["conversation.deleted"]) fn({ conversationId: this.id });
+    this.#endReplies();
+    notify(this.#listeners["conversation.deleted"], { conversationId: this.id });
   }
 
   /** @internal Called for every message.new. */
   receive(m: Message) {
+    // A reply that starts now gets its deltas from offset 0: nothing to sync.
+    if (isStreaming(m)) this.#live.start(m.id, m.senderId);
     const start = this.#start;
     if (start.state !== "at" && (start.earliest === null || m.seq < start.earliest.seq))
       start.earliest = m;
@@ -3601,7 +4473,7 @@ export class ConversationHandle {
     const connection = this.client.connection;
     this.#enqueue(connection, () =>
       this.#liveChange(m, connection, () => {
-        for (const fn of this.#listeners[kind]) fn(m);
+        notify(this.#listeners[kind], m);
       }),
     );
   }
@@ -3612,7 +4484,7 @@ export class ConversationHandle {
     const connection = this.client.connection;
     this.#enqueue(connection, () =>
       this.#liveChange(c.message, connection, () => {
-        for (const fn of this.#listeners[kind]) fn(c);
+        notify(this.#listeners[kind], c);
       }),
     );
   }
@@ -3624,6 +4496,10 @@ export class ConversationHandle {
   catchUp() {
     const connection = this.client.connection;
     this.#enqueue(connection, () => this.#catchUpAll(connection));
+    // A reconnect may have missed deltas and statuses, so each reply held as streaming asks
+    // for its text so far. A socket's welcome also sends them, but only for its
+    // first 50 replies and those it read in time; a long-poll session's sends none.
+    for (const id of this.#live.ids()) this.#syncReply(id);
   }
 
   /**
@@ -3652,8 +4528,11 @@ export class ConversationHandle {
     this.#feedVersion = null;
     this.#versions.clear();
     this.#quotes.clear();
-    this.#save((store) => store.deleteConversation(this.id));
-    for (const fn of this.#listeners["history.reset"]) fn({ conversationId: this.id });
+    // Its replies may still stream: forgotten, not ended, so the new history holds them again.
+    for (const messageId of this.#live.clear())
+      notify(this.#listeners["agent.status"], { conversationId: this.id, messageId, status: null });
+    this.#save((store) => store.deleteConversation(this.id), true);
+    notify(this.#listeners["history.reset"], { conversationId: this.id });
   }
 
   /**
@@ -3710,11 +4589,9 @@ export class ConversationHandle {
     }
     const known = this.#start;
     if (known.state === "at") return this.#position ?? known.seq;
-    // The answer comes after the sends made before it, so their messages are earliest too.
-    const read = this.get().then(async (c) => {
-      await Promise.allSettled(this.#earlySends);
-      return c;
-    });
+    // Sends made before it are not waited for: one answered after the start is emitted
+    // when its answer comes (#deliver), so a slow send holds up no delivery.
+    const read = this.get();
     const reading: Start = { state: "reading", read, earliest: known.earliest };
     this.#start = reading;
     let c: Conversation;
@@ -3739,7 +4616,8 @@ export class ConversationHandle {
    */
   #enqueue(connection: number, step: () => Promise<void>) {
     this.#queue = this.#queue.then(step).catch((e: unknown) => {
-      if (isRetryable(e)) return this.#retryCatchUp(connection);
+      if (isRetryable(e))
+        return this.#retryCatchUp(connection, e instanceof ChatError ? e.retryAfterMs : null);
     });
   }
 
@@ -3764,9 +4642,23 @@ export class ConversationHandle {
     }
     // Read again: load() may have moved the position while the repair was in flight.
     const at = this.#position;
-    if (at !== null && m.seq <= at) return; // already held: drop
-    // History ended short of this seq; emitting now would leave a hole.
-    if (at !== null && m.seq > at + 1) return this.#retryCatchUp(connection);
+    if (at !== null && m.seq <= at) {
+      // A send made before the start, stored before the start's read answered, whose
+      // answer came after a later message was shown: never emitted, so it is now, below
+      // the position. Anything else is already held: drop.
+      const me = this.client.userId;
+      if (this.#earlySends.has(m.clientMessageId) && (me === null || m.senderId === me))
+        this.#emitBelow(m);
+      return;
+    }
+    // History ended short of this seq; emitting now would leave a hole. It is emitted once
+    // a catch-up reaches the seq before it, as history may not yet hold the message itself.
+    if (at !== null && m.seq > at + 1) {
+      this.#lagging.set(m.seq, m);
+      await this.#retryCatchUp(connection);
+      if (!(await this.#emitLagging(connection))) this.#retryLagging(connection);
+      return;
+    }
     this.#emit(m);
     // A change of a message below the start that came before its push was dropped as of a
     // message not held: the feed is read from below it, so the app gets that change now.
@@ -3809,6 +4701,21 @@ export class ConversationHandle {
   }
 
   /**
+   * The page of history after `from`, shared by the walks that ask for it at once: a
+   * load() over a gap and the catch-up of a restored position walk the same pages.
+   */
+  #pageAfter(from: number): Promise<MessagePage> {
+    let page = this.#pagesAfter.get(from);
+    if (page === undefined) {
+      page = this.client.fetchAfter(this.id, from);
+      this.#pagesAfter.set(from, page);
+      const done = () => this.#pagesAfter.delete(from);
+      void page.then(done, done);
+    }
+    return page;
+  }
+
+  /**
    * Emits stored messages after the position and before `beforeSeq`, page by page, while
    * `connection` is up, or always for null. A page that arrives after it ended is
    * discarded unread.
@@ -3818,26 +4725,33 @@ export class ConversationHandle {
     const current = () => connection === null || this.#isCurrent(connection);
     for (let from = this.#position; from !== null && from + 1 < beforeSeq; ) {
       if (!current()) return;
-      const page = await this.client.fetchAfter(this.id, from);
+      const page = await this.#pageAfter(from);
       if (!current()) return;
       let received = 0;
-      for (const m of page.data) {
-        // Compare with the current position, not `from`: load() may have passed it.
-        if (m.seq > (this.#position ?? from) && m.seq < beforeSeq) {
-          this.#emit(m);
-          received = m.seq;
+      const emitted: Message[] = [];
+      let skipped = false;
+      try {
+        for (const m of page.data) {
+          // Compare with the current position, not `from`: load() may have passed it.
+          if (m.seq > (this.#position ?? from) && m.seq < beforeSeq) {
+            this.#emit(m, emitted);
+            received = m.seq;
+          }
         }
-      }
-      // This device has them now, as it has a live one, so the other members get a receipt.
-      if (received > 0) this.client.ack(this.id, received);
-      // History skips straight to beforeSeq or past it: the seqs in between exist but are
-      // hidden from this reader (shadowed by moderation), so there is nothing to wait for.
-      if (page.data.some((m) => m.seq >= beforeSeq)) {
-        if ((this.#position ?? from) < beforeSeq - 1) {
-          this.lastSeq = beforeSeq - 1;
-          this.#save();
+        // This device has them now, as it has a live one, so the other members get a receipt.
+        if (received > 0) this.client.ack(this.id, received);
+        // History skips straight to beforeSeq or past it: the seqs in between exist but are
+        // hidden from this reader (shadowed by moderation), so there is nothing to wait for.
+        if (page.data.some((m) => m.seq >= beforeSeq)) {
+          if ((this.#position ?? from) < beforeSeq - 1) {
+            this.lastSeq = beforeSeq - 1;
+            skipped = true;
+          }
+          return;
         }
-        return;
+      } finally {
+        if (emitted.length > 0) this.#save((store) => store.saveMessages(emitted));
+        else if (skipped) this.#save();
       }
       const next = this.#position;
       // Stop at the end of history, or if the page did not move the position forward.
@@ -3863,18 +4777,37 @@ export class ConversationHandle {
         await this.#emitStored(newest + 1, connection);
         if (!this.#isCurrent(connection)) return;
       }
-      for (const e of page.data)
-        if (e.kind === "message.updated" || e.kind === "message.deleted") {
-          const kind = e.kind;
-          this.#applyChange(e.message, () => {
-            for (const fn of this.#listeners[kind]) fn(e.message);
-          });
+      const messages: Message[] = [];
+      const changes: Message[] = [];
+      let reached = after;
+      let flushPosition = false;
+      try {
+        for (const e of page.data)
+          if (e.kind === "message.updated" || e.kind === "message.deleted") {
+            const kind = e.kind;
+            this.#applyChange(
+              e.message,
+              () => {
+                notify(this.#listeners[kind], e.message);
+              },
+              { messages, changes },
+            );
+          }
+        reached = page.hasMore ? (page.data.at(-1)?.version ?? after) : page.version;
+        const held = this.#feedVersion ?? after;
+        if (reached > held) {
+          this.#feedVersion = reached;
+          flushPosition = true;
         }
-      const reached = page.hasMore ? (page.data.at(-1)?.version ?? after) : page.version;
-      const held = this.#feedVersion ?? after;
-      if (reached > held) {
-        this.#feedVersion = reached;
-        this.#save();
+      } finally {
+        if (messages.length > 0 || changes.length > 0) {
+          this.#save(async (store) => {
+            if (messages.length > 0) await store.saveMessages(messages);
+            if (changes.length > 0) await store.saveChanges(changes);
+          });
+        } else if (flushPosition) {
+          this.#save();
+        }
       }
       if (!page.hasMore || reached <= after) return;
       after = reached;
@@ -3886,20 +4819,31 @@ export class ConversationHandle {
    * message not held is dropped: the app never got the message, and gets it as it is now
    * when it loads it or when history delivers it.
    */
-  #applyChange(m: Message, emit: () => void) {
+  #applyChange(m: Message, emit: () => void, batch?: { messages: Message[]; changes: Message[] }) {
     this.#keepForLoad(m);
+    // A reply that ended, held or not, takes no more deltas.
+    this.#settleReply(m);
     // A quoted message's change updates its replies' quotes, held or not.
     this.#requote(m);
     const at = this.#position;
     const held = this.#versions.get(m.id);
     if (at === null || m.seq > at) return;
     // A message the app has not been given may still be in the store from an earlier run.
-    if (held === undefined) return this.#save((store) => store.saveChanges([m]));
+    if (held === undefined) {
+      if (batch) batch.changes.push(m);
+      else this.#save((store) => store.saveChanges([m]));
+      return;
+    }
     if (m.version <= held) return;
     this.#hold(m);
     emit();
     // The store keeps the latest messages only: an older page's change updates a
     // copy it holds and adds none.
+    if (batch) {
+      if (this.#olderOnly.has(m.id)) batch.changes.push(m);
+      else batch.messages.push(m);
+      return;
+    }
     this.#save((store) =>
       this.#olderOnly.has(m.id) ? store.saveChanges([m]) : store.saveMessages([m]),
     );
@@ -3915,6 +4859,14 @@ export class ConversationHandle {
   }
 
   #hold(m: Message) {
+    // A send made before the start that the app now holds, by a page or by its emit, is
+    // never emitted below the position again.
+    this.#earlySends.delete(m.clientMessageId);
+    // A reply still streaming that came from history or the store, not from its start:
+    // its text so far is asked for.
+    if (isStreaming(m) && m.deletedAt === null) {
+      if (this.#live.start(m.id, m.senderId)) this.#syncReply(m.id);
+    } else this.#settleReply(m);
     if (m.parentMessageId !== null && isNewerQuote(m.parent, this.#quotes.get(m.parentMessageId)))
       this.#quotes.set(m.parentMessageId, m.parent as MessageParent);
     this.#requote(m);
@@ -3932,7 +4884,7 @@ export class ConversationHandle {
     const quote = quoteOf(m);
     if (!isNewerQuote(quote, held)) return;
     this.#quotes.set(m.id, quote);
-    for (const fn of this.#listeners["quote.updated"]) fn(quote);
+    notify(this.#listeners["quote.updated"], quote);
   }
 
   /**
@@ -3944,27 +4896,91 @@ export class ConversationHandle {
   }
 
   /**
-   * Retries the catch-up with backoff while the same connection stays up, so a quiet
-   * conversation recovers once history is reachable again. A disconnect or a permanent
-   * error stops it; the welcome of the next connection queues its own catch-up.
+   * Retries a catch-up with backoff, or after the server's advised wait, while its
+   * connection lasts, so a quiet conversation recovers once history is reachable again. A
+   * permanent error stops it. The wait ends with the connection: it runs in the
+   * conversation's queue, where the next connection's catch-up and live messages wait
+   * behind it, so the server's advice is capped as the reconnect loop caps it.
    */
-  async #retryCatchUp(connection: number) {
-    for (let attempt = 0; this.#isCurrent(connection); attempt++) {
-      await backoff(attempt);
+  async #retryCatchUp(connection: number, advisedMs: number | null = null) {
+    let wait = advisedMs;
+    for (let attempt = 0; ; attempt++) {
+      const ms = wait === null ? backoffMs(attempt) : Math.min(wait, MAX_BACKOFF_MS);
+      if (!(await this.client.waitOnConnection(ms, connection))) return;
       try {
         await this.#catchUpAll(connection);
         return;
       } catch (e) {
         if (!isRetryable(e)) return;
+        wait = e instanceof ChatError ? e.retryAfterMs : null;
       }
     }
   }
 
-  #emit(m: Message) {
+  /**
+   * Emits the lagging pushed messages history now reaches, in seq order, and drops those it
+   * already emitted; true once none is left.
+   */
+  async #emitLagging(connection: number): Promise<boolean> {
+    for (const seq of [...this.#lagging.keys()])
+      if (this.#position === null || seq <= this.#position) this.#lagging.delete(seq);
+    for (
+      let next = this.#lagging.get((this.#position ?? Number.NaN) + 1);
+      next !== undefined && this.#isCurrent(connection);
+      next = this.#lagging.get((this.#position ?? Number.NaN) + 1)
+    ) {
+      this.#lagging.delete(next.seq);
+      this.#emit(next);
+      await this.#follow(next.version, connection);
+    }
+    return this.#lagging.size === 0;
+  }
+
+  /**
+   * Tries the catch-up again a few times for the lagging pushed messages, outside the
+   * conversation's queue: live messages keep flowing meanwhile. Still short after
+   * CATCH_UP_TRIES, they wait for the next event or connection, as a hole is never shown.
+   */
+  #retryLagging(connection: number) {
+    if (this.#laggingFor === connection) return;
+    this.#laggingFor = connection;
+    void (async () => {
+      try {
+        for (let attempt = 1; attempt <= CATCH_UP_TRIES; attempt++) {
+          if (!(await this.client.waitOnConnection(backoffMs(attempt), connection))) return;
+          const done = await new Promise<boolean>((resolve) =>
+            this.#enqueue(connection, async () => {
+              let left = true;
+              try {
+                await this.#catchUpAll(connection);
+                left = !(await this.#emitLagging(connection));
+              } finally {
+                resolve(!left);
+              }
+            }),
+          );
+          if (done) return;
+        }
+      } finally {
+        if (this.#laggingFor === connection) {
+          this.#laggingFor = null;
+          this.#lagging.clear();
+        }
+      }
+    })();
+  }
+
+  #emit(m: Message, batch?: Message[]) {
     this.lastSeq = m.seq;
+    this.#emitBelow(m, batch);
+  }
+
+  /** Emits `m` as message.new, leaving the position where it is. */
+  #emitBelow(m: Message, batch?: Message[]) {
     this.#hold(m);
-    for (const fn of this.#listeners["message.new"]) fn(m);
-    this.#save((store) => store.saveMessages([m]));
+    notify(this.#listeners["message.new"], m);
+    if (batch) batch.push(m);
+    else this.#save((store) => store.saveMessages([m]));
   }
 }
 
@@ -4026,22 +5042,6 @@ type QueuedReaction = Extract<QueuedWrite, { kind: "reaction" }>;
 type QueuedDelete = Extract<QueuedWrite, { kind: "delete" }>;
 type QueuedEdit = Extract<QueuedWrite, { kind: "edit" }>;
 
-/**
- * Calls the listeners of an event the write queue raises: one that throws must not stop
- * the queue with a write on the wire, and its error is still raised, outside the queue.
- */
-function callOutsideQueue<T>(listeners: Iterable<(value: T) => void>, value: T) {
-  for (const fn of listeners) {
-    try {
-      fn(value);
-    } catch (err) {
-      queueMicrotask(() => {
-        throw err;
-      });
-    }
-  }
-}
-
 const toPendingReaction = (
   w: QueuedReaction,
   status: PendingReaction["status"],
@@ -4075,6 +5075,40 @@ const toPendingEdit = (w: QueuedEdit, status: PendingEdit["status"]): PendingEdi
   createdAt: uuidv7Time(w.id),
 });
 
+/** The two highest receipts of one kind and whose they are, highest first. */
+type TopTwo = [{ userId: string; seq: number } | null, { userId: string; seq: number } | null];
+
+function highestReceipts(receipts: ReadonlyMap<string, { read: number; delivered: number }>) {
+  const top = (kind: "read" | "delivered"): TopTwo => {
+    const two: TopTwo = [null, null];
+    for (const [userId, told] of receipts) {
+      const seq = told[kind];
+      if (two[0] === null || seq > two[0].seq) {
+        two[1] = two[0];
+        two[0] = { userId, seq };
+      } else if (two[1] === null || seq > two[1].seq) two[1] = { userId, seq };
+    }
+    return two;
+  };
+  return { read: top("read"), delivered: top("delivered") };
+}
+
+/** The highest receipt of a member other than `senderId`, or 0. */
+function othersHighest([first, second]: TopTwo, senderId: string | null): number {
+  if (first === null) return 0;
+  if (first.userId !== senderId) return first.seq;
+  return second?.seq ?? 0;
+}
+
+/** The error for a token function that turned to another user's tokens. */
+function userChanged(was: string, now: string): ChatError {
+  return new ChatError(
+    `The token function returned a token for user ${now}, but this client is ${was}'s. Call signOut() and create a new client for the new user.`,
+    "user_changed",
+    0,
+  );
+}
+
 /**
  * The `sub` of a user token, or null when it is no JWT with one. Read for the user it
  * names only, never trusted: the server checks the token.
@@ -4100,6 +5134,13 @@ function tokenSubject(token: unknown): string | null {
 export { activityMicros } from "./activity.js";
 export { type AttachmentViewer, attachmentViewer } from "./attachment-viewer.js";
 export type {
+  Composer,
+  ComposerAttachment,
+  ComposerEditing,
+  ComposerSnapshot,
+  Draft,
+} from "./composer.js";
+export type {
   ConversationSnapshot,
   ConversationState,
   ConversationStatus,
@@ -4107,10 +5148,19 @@ export type {
   MessageItem,
   OlderStatus,
 } from "./conversation-state.js";
-export { ChatError, SecretKeyInClientError } from "./errors.js";
+export { ChatError, type ChatErrorDetails, SecretKeyInClientError } from "./errors.js";
 export type { UploadProgress } from "./http.js";
 export type { Inbox, InboxEntry, InboxSnapshot, InboxStatus } from "./inbox.js";
 export { firstLink, type LinkPreviewLookup, type LinkPreviews } from "./link-previews.js";
+export {
+  type GroupOptions,
+  type GroupPosition,
+  groupMessages,
+  groupPosition,
+  type MessageGroup,
+  newMessagesFrom,
+  readMarkers,
+} from "./message-list.js";
 export type { Presence, PresenceSettings, UserPresence } from "./presence.js";
 export type { ReadableState } from "./state.js";
 export {
@@ -4122,6 +5172,8 @@ export {
 } from "./store.js";
 export type { Transport } from "./transport.js";
 export type {
+  AgentState,
+  AgentStatus,
   Attachment,
   AttachmentInput,
   AttachmentOpener,
@@ -4141,8 +5193,10 @@ export type {
   MemberPage,
   Message,
   MessageContent,
+  MessageDelta,
   MessagePage,
   MessageParent,
+  MessageStream,
   MessageVersion,
   MessageWindow,
   OpenedAttachment,
@@ -4158,9 +5212,20 @@ export type {
   UnavailableParent,
   ViewPolicy,
 } from "./types.js";
-export { quoteOf } from "./types.js";
+export { isStreaming, quoteOf, replyIdOf } from "./types.js";
 export type { UnreadCounts, UnreadSnapshot, UnreadTotals } from "./unread.js";
 export type { ManagedFile, UploadInput } from "./upload.js";
+export {
+  type AttachmentViewState,
+  type ConversationPreview,
+  type ConversationView,
+  type ConversationViewOptions,
+  type MessageView,
+  type MessageViewOptions,
+  toConversationView,
+  toMessageView,
+  type ViewUser,
+} from "./views.js";
 export type { QueuedWrite, WriteError, WriteState, WriteTarget } from "./write-queue.js";
 
 /**

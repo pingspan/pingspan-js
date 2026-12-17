@@ -1,7 +1,19 @@
 // @pingspan/sdk/server: for your backend. Uses the secret API key.
-import { ChatError } from "./errors.js";
+import {
+  type AiReply,
+  endReply,
+  getReply,
+  type Reply,
+  type ReplyAnswer,
+  type ReplyOptions,
+  type ReplySource,
+  type RunningReplies,
+  stopRunning,
+  streamReply,
+} from "./ai.js";
+import { ChatError, clientMessageIdRetryHint } from "./errors.js";
 import type { components } from "./gen/openapi.js";
-import { type HttpOptions, request } from "./http.js";
+import { apiPath, defaultApiUrl, type HttpOptions, request } from "./http.js";
 import { lookupUrl } from "./link-previews.js";
 import { type PresenceSettings, toPresenceSettings } from "./presence.js";
 import { query } from "./query.js";
@@ -78,6 +90,7 @@ import {
   type Report,
   type ReportInput,
   type ReportPage,
+  type RequestLogEntry,
   type RequestLogPage,
   reportBody,
   type SigningKey,
@@ -105,7 +118,9 @@ import {
   type UploadedAttachmentInput,
   type Usage,
   type User,
+  type UserExportItem,
   type UserExportPage,
+  type UserKind,
   type WebhookEndpoint,
   type WebhookEndpointTestResult,
   type WebhookEventPage,
@@ -114,7 +129,7 @@ import {
   type WebhookListener,
   type WriteOptions,
 } from "./types.js";
-import type { UnreadCounts } from "./unread.js";
+import { toUnreadCounts, type UnreadCounts } from "./unread.js";
 import {
   completeFile,
   createFile,
@@ -124,7 +139,7 @@ import {
   uploadFile,
 } from "./upload.js";
 import { uuidv7 } from "./uuid.js";
-import type { DeleteKind } from "./webhooks.js";
+import type { DeleteKind, MessageStreamStoppedEvent } from "./webhooks.js";
 
 type S = components["schemas"];
 
@@ -163,8 +178,84 @@ export interface ChatServerOptions {
   timeoutMs?: number;
 }
 
+/** Which request log entries to read. */
+type RequestLogFilter = {
+  requestId?: string;
+  userId?: string;
+  outcome?: "failed" | "succeeded";
+  source?: S["RequestLogEntry"]["source"];
+  operation?: string;
+  caller?: S["RequestLogCaller"]["type"];
+  since?: string;
+  limit?: number;
+};
+
+/**
+ * Every item of a paged list, read a page at a time as the loop asks for more: `next`
+ * reads the page after `page`, the first when `page` is null, and answers null after the
+ * last page.
+ */
+async function* eachItem<T, P extends { data: T[] }>(
+  next: (page: P | null) => Promise<P> | null,
+): AsyncGenerator<T, void, undefined> {
+  let page: P | null = null;
+  for (;;) {
+    const read = next(page);
+    if (read === null) return;
+    page = await read;
+    yield* page.data;
+  }
+}
+
+/** The pages of a list read by `cursor`, until a page has no `nextCursor`. */
+const byCursor =
+  <P extends { nextCursor: string | null }>(read: (cursor: string | undefined) => Promise<P>) =>
+  (page: P | null): Promise<P> | null =>
+    page === null ? read(undefined) : page.nextCursor === null ? null : read(page.nextCursor);
+
+/** The pages of a list, newest first, read `before` the last item of the page before. */
+const byBefore =
+  <P extends { data: { id: string }[]; hasMore: boolean }>(
+    read: (before: string | undefined) => Promise<P>,
+  ) =>
+  (page: P | null): Promise<P> | null => {
+    if (page === null) return read(undefined);
+    const last = page.data.at(-1);
+    return page.hasMore && last ? read(last.id) : null;
+  };
+
 export class ChatServer {
   readonly #http: HttpOptions;
+
+  /**
+   * Sends `body`. A send that may have been stored names its client_message_id, so the
+   * caller can send it again with that id and get the stored message instead of a second
+   * one; when the SDK made the id up, a plain retry would send a new one, so the error is
+   * not `retryable`.
+   */
+  async #send(
+    conversationId: string,
+    body: S["SendMessageRequest"],
+    idGenerated: boolean,
+  ): Promise<Message & { created: boolean }> {
+    try {
+      const { status, data } = await request<S["Message"]>(
+        this.#http,
+        "POST",
+        apiPath`/conversations/${conversationId}/messages`,
+        body,
+      );
+      return { ...toMessage(data), created: status === 201 };
+    } catch (e) {
+      if (!(e instanceof ChatError && e.mayHaveApplied)) throw e;
+      throw new ChatError(
+        `${e.message}${clientMessageIdRetryHint(body.client_message_id)}`,
+        e.code,
+        e.status,
+        { ...e.details, clientMessageId: body.client_message_id, keyGenerated: idGenerated },
+      );
+    }
+  }
 
   constructor(opts: ChatServerOptions) {
     const { apiKey } = opts;
@@ -173,7 +264,7 @@ export class ChatServer {
         "ChatServer needs a secret API key (sk_...) or an agent connection token (ac_...).",
       );
     this.#http = {
-      baseUrl: opts.baseUrl ?? process.env.PINGSPAN_API_URL ?? "http://localhost:8080/v1",
+      baseUrl: opts.baseUrl ?? defaultApiUrl(),
       credential: typeof apiKey === "function" ? apiKey : async () => apiKey,
       maxRetries: opts.maxRetries,
       timeoutMs: opts.timeoutMs,
@@ -181,34 +272,32 @@ export class ChatServer {
   }
 
   readonly users = {
-    /** Create or update a user keyed by your own id. Safe to repeat. */
+    /**
+     * Create or update a user keyed by your own id. Safe to repeat. `kind: "agent"` makes
+     * it an AI agent, which only this server acts as: it gets no user token,
+     * and its open sockets close. Left out, a new user is a person and an existing one
+     * keeps its kind.
+     */
     upsert: async (u: {
       id: string;
       name?: string | null;
       imageUrl?: string | null;
       metadata?: Record<string, unknown>;
+      kind?: UserKind;
     }): Promise<User> => {
       const body: S["UpsertUserRequest"] = {
         name: u.name ?? null,
         image_url: u.imageUrl ?? null,
         metadata: u.metadata ?? {},
+        ...(u.kind === undefined ? {} : { kind: u.kind }),
       };
-      const { data } = await request<S["User"]>(
-        this.#http,
-        "PUT",
-        `/users/${encodeURIComponent(u.id)}`,
-        body,
-      );
+      const { data } = await request<S["User"]>(this.#http, "PUT", apiPath`/users/${u.id}`, body);
       return toUser(data);
     },
 
     /** A user with its flags. */
     get: async (userId: string): Promise<User> => {
-      const { data } = await request<S["User"]>(
-        this.#http,
-        "GET",
-        `/users/${encodeURIComponent(userId)}`,
-      );
+      const { data } = await request<S["User"]>(this.#http, "GET", apiPath`/users/${userId}`);
       return toUser(data);
     },
 
@@ -221,13 +310,28 @@ export class ChatServer {
       const { data } = await request<S["UnreadCounts"]>(
         this.#http,
         "GET",
-        `/users/${encodeURIComponent(userId)}/unread`,
+        apiPath`/users/${userId}/unread`,
       );
-      return {
-        messages: data.messages,
-        conversations: data.conversations,
-        mentions: data.mentions,
-      };
+      return toUnreadCounts(data);
+    },
+
+    /**
+     * Mark every conversation `userId`'s inbox shows read up to its latest message, such
+     * as after they cleared their notifications in another of your surfaces:
+     * the same as a read of each, so the other members get the receipts and their devices
+     * clear the notifications, told shortly after in batches. Muted conversations are
+     * read too; a message request they have not accepted is not. Returns their unread
+     * totals after it.
+     */
+    markAllRead: async (userId: string, opts?: WriteOptions): Promise<UnreadCounts> => {
+      const { data } = await request<S["UnreadCounts"]>(
+        this.#http,
+        "POST",
+        apiPath`/users/${userId}/read`,
+        undefined,
+        keyed(opts),
+      );
+      return toUnreadCounts(data);
     },
 
     /**
@@ -248,7 +352,7 @@ export class ChatServer {
       const { data } = await request<S["User"]>(
         this.#http,
         "PATCH",
-        `/users/${encodeURIComponent(userId)}/flags`,
+        apiPath`/users/${userId}/flags`,
         body,
         keyed(opts),
       );
@@ -267,7 +371,7 @@ export class ChatServer {
      */
     delete: async (userId: string): Promise<void> => {
       // A 404 to a retry means the erasure the lost attempt queued is already done.
-      await request<null>(this.#http, "DELETE", `/users/${encodeURIComponent(userId)}`, undefined, {
+      await request<null>(this.#http, "DELETE", apiPath`/users/${userId}`, undefined, {
         goneOnRetry: true,
       });
     },
@@ -285,10 +389,17 @@ export class ChatServer {
       const { data } = await request<S["UserExportPage"]>(
         this.#http,
         "GET",
-        `/users/${encodeURIComponent(userId)}/export${query(q)}`,
+        apiPath`/users/${userId}/export` + query(q),
       );
       return toUserExportPage(data);
     },
+
+    /**
+     * Every item of a user's data export, for `for await`: `export` page after page, read
+     * as the loop asks for more.
+     */
+    exportAll: (userId: string, q: { limit?: number } = {}): AsyncGenerator<UserExportItem> =>
+      eachItem(byCursor((cursor) => this.users.export(userId, { ...q, cursor }))),
 
     /**
      * `userId` blocks `blockedUserId`: their active conversations freeze, and no new one
@@ -318,7 +429,7 @@ export class ChatServer {
       const { data } = await request<S["DeviceList"]>(
         this.#http,
         "GET",
-        `/users/${encodeURIComponent(userId)}/devices`,
+        apiPath`/users/${userId}/devices`,
       );
       return data.data.map(toDevice);
     },
@@ -385,7 +496,7 @@ export class ChatServer {
       const { data } = await request<S["PushSettings"]>(
         this.#http,
         "GET",
-        `/users/${encodeURIComponent(userId)}/push_settings`,
+        apiPath`/users/${userId}/push_settings`,
       );
       return toPushSettings(data);
     },
@@ -400,7 +511,7 @@ export class ChatServer {
       const { data } = await request<S["PushSettings"]>(
         this.#http,
         "PATCH",
-        `/users/${encodeURIComponent(userId)}/push_settings`,
+        apiPath`/users/${userId}/push_settings`,
         body,
         keyed(opts),
       );
@@ -414,7 +525,7 @@ export class ChatServer {
       const { data } = await request<S["PresenceSettings"]>(
         this.#http,
         "GET",
-        `/users/${encodeURIComponent(userId)}/presence_settings`,
+        apiPath`/users/${userId}/presence_settings`,
       );
       return toPresenceSettings(data);
     },
@@ -432,7 +543,7 @@ export class ChatServer {
       const { data } = await request<S["PresenceSettings"]>(
         this.#http,
         "PATCH",
-        `/users/${encodeURIComponent(userId)}/presence_settings`,
+        apiPath`/users/${userId}/presence_settings`,
         body,
         keyed(opts),
       );
@@ -513,7 +624,7 @@ export class ChatServer {
       const { data } = await request<S["Conversation"]>(
         this.#http,
         "GET",
-        `/conversations/${conversationId}`,
+        apiPath`/conversations/${conversationId}`,
       );
       return toConversation(data);
     },
@@ -549,7 +660,7 @@ export class ChatServer {
       const { data } = await request<S["Conversation"]>(
         this.#http,
         "PATCH",
-        `/conversations/${conversationId}`,
+        apiPath`/conversations/${conversationId}`,
         body,
         keyed(opts),
       );
@@ -575,7 +686,7 @@ export class ChatServer {
       const { data } = await request<S["Conversation"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/members`,
+        apiPath`/conversations/${conversationId}/members`,
         body,
         keyed(opts),
       );
@@ -594,7 +705,7 @@ export class ChatServer {
       const { data } = await request<S["Conversation"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/members/remove`,
+        apiPath`/conversations/${conversationId}/members/remove`,
         { members } satisfies S["RemoveMembersRequest"],
         keyed(opts),
       );
@@ -621,7 +732,7 @@ export class ChatServer {
       const { data } = await request<S["Conversation"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/members/update`,
+        apiPath`/conversations/${conversationId}/members/update`,
         body,
         keyed(opts),
       );
@@ -639,10 +750,14 @@ export class ChatServer {
       const { data } = await request<S["MemberPage"]>(
         this.#http,
         "GET",
-        `/conversations/${conversationId}/members${query(q)}`,
+        apiPath`/conversations/${conversationId}/members` + query(q),
       );
       return toMemberPage(data);
     },
+
+    /** Every member of a conversation, for `for await`: `members` page after page. */
+    allMembers: (conversationId: string, q: { limit?: number } = {}): AsyncGenerator<Member> =>
+      eachItem(byCursor((cursor) => this.conversations.members(conversationId, { ...q, cursor }))),
 
     /**
      * Delete the conversation for every member. Their devices drop it at
@@ -651,7 +766,7 @@ export class ChatServer {
      * members stays until you delete it. Safe to repeat.
      */
     delete: async (conversationId: string): Promise<void> => {
-      await request<null>(this.#http, "DELETE", `/conversations/${conversationId}`);
+      await request<null>(this.#http, "DELETE", apiPath`/conversations/${conversationId}`);
     },
 
     /**
@@ -667,7 +782,7 @@ export class ChatServer {
       const { data } = await request<S["Conversation"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/accept`,
+        apiPath`/conversations/${conversationId}/accept`,
         { user_id: userId } satisfies S["RequestAnswerRequest"],
         keyed(opts),
       );
@@ -687,7 +802,7 @@ export class ChatServer {
       const { data } = await request<S["Conversation"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/decline`,
+        apiPath`/conversations/${conversationId}/decline`,
         { user_id: userId } satisfies S["RequestAnswerRequest"],
         keyed(opts),
       );
@@ -709,7 +824,7 @@ export class ChatServer {
       const { data } = await request<S["Member"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/read`,
+        apiPath`/conversations/${conversationId}/read`,
         { user_id: userId, seq } satisfies S["MarkReadRequest"],
         keyed(opts),
       );
@@ -733,7 +848,7 @@ export class ChatServer {
       const { data } = await request<S["Member"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/unread`,
+        apiPath`/conversations/${conversationId}/unread`,
         body,
         keyed(opts),
       );
@@ -758,16 +873,28 @@ export class ChatServer {
       const { data } = await request<S["ConversationPage"]>(
         this.#http,
         "GET",
-        `/users/${encodeURIComponent(userId)}/conversations${query(q)}`,
+        apiPath`/users/${userId}/conversations` + query(q),
       );
       return toConversationPage(data);
     },
+
+    /** A user's whole inbox, for `for await`: `list` page after page. */
+    listAll: (
+      userId: string,
+      q: {
+        limit?: number;
+        includeHidden?: boolean;
+        status?: "accepted" | "pending" | "declined";
+      } = {},
+    ): AsyncGenerator<Conversation> =>
+      eachItem(byCursor((cursor) => this.conversations.list(userId, { ...q, cursor }))),
   };
 
   readonly messages = {
     /**
      * Send as a user. Idempotent by clientMessageId; one is generated if omitted. A
-     * message has text, attachments or both. `parentMessageId` makes it a reply to a
+     * message has text, attachments or both, or a `customType` with its content in
+     * `metadata`, such as an agent's `flight_options` card. `parentMessageId` makes it a reply to a
      * message of the conversation the sender can see. `mentionedUserIds` (up to 25
      * members) and `mentionAll` mention members; your server may mention everyone.
      * `silent` adds it to no unread count, `skipPush` sends no push for it, and
@@ -795,13 +922,8 @@ export class ChatServer {
       if (m.parentMessageId !== undefined) body.parent_message_id = m.parentMessageId;
       if (m.mentionedUserIds !== undefined) body.mentioned_user_ids = m.mentionedUserIds;
       if (m.mentionAll !== undefined) body.mention_all = m.mentionAll;
-      const { status, data } = await request<S["Message"]>(
-        this.#http,
-        "POST",
-        `/conversations/${conversationId}/messages`,
-        body,
-      );
-      return { ...toMessage(data), created: status === 201 };
+      if (m.customType !== undefined) body.custom_type = m.customType;
+      return this.#send(conversationId, body, m.clientMessageId === undefined);
     },
 
     /**
@@ -828,13 +950,7 @@ export class ChatServer {
         metadata: m.metadata ?? {},
       };
       if (m.senderId !== undefined) body.sender_id = m.senderId;
-      const { status, data } = await request<S["Message"]>(
-        this.#http,
-        "POST",
-        `/conversations/${conversationId}/messages`,
-        body,
-      );
-      return { ...toMessage(data), created: status === 201 };
+      return this.#send(conversationId, body, m.clientMessageId === undefined);
     },
 
     /** History, ascending by seq. */
@@ -845,17 +961,34 @@ export class ChatServer {
       const { data } = await request<S["MessagePage"]>(
         this.#http,
         "GET",
-        `/conversations/${conversationId}/messages${query(q)}`,
+        apiPath`/conversations/${conversationId}/messages` + query(q),
       );
       return toMessagePage(data);
     },
+
+    /**
+     * Every message after `afterSeq` (from the first when left out), ascending by seq, for
+     * `for await`: `list` page after page.
+     */
+    listAll: (
+      conversationId: string,
+      q: { afterSeq?: number; limit?: number } = {},
+    ): AsyncGenerator<Message> =>
+      eachItem<Message, MessagePage>((page) => {
+        if (page === null)
+          return this.messages.list(conversationId, { ...q, afterSeq: q.afterSeq ?? 0 });
+        const last = page.data.at(-1);
+        return page.hasMore && last
+          ? this.messages.list(conversationId, { ...q, afterSeq: last.seq })
+          : null;
+      }),
 
     /** One message, as it is now. */
     get: async (conversationId: string, messageId: string): Promise<Message> => {
       const { data } = await request<S["Message"]>(
         this.#http,
         "GET",
-        `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}`,
+        apiPath`/conversations/${conversationId}/messages/${messageId}`,
       );
       return toMessage(data);
     },
@@ -869,7 +1002,7 @@ export class ChatServer {
       const { data } = await request<S["MessageVersionList"]>(
         this.#http,
         "GET",
-        `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}/versions`,
+        apiPath`/conversations/${conversationId}/messages/${messageId}/versions`,
       );
       return data.data.map(toMessageVersion);
     },
@@ -900,7 +1033,7 @@ export class ChatServer {
       const { data } = await request<S["Message"]>(
         this.#http,
         "DELETE",
-        `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}/link_preview`,
+        apiPath`/conversations/${conversationId}/messages/${messageId}/link_preview`,
       );
       return toMessage(data);
     },
@@ -920,7 +1053,7 @@ export class ChatServer {
       const { data } = await request<S["Message"]>(
         this.#http,
         "PATCH",
-        `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}`,
+        apiPath`/conversations/${conversationId}/messages/${messageId}`,
         toWireEdit(e),
         keyed(opts),
       );
@@ -954,7 +1087,7 @@ export class ChatServer {
       const { data } = await request<S["Message"]>(
         this.#http,
         "PUT",
-        `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/labels`,
+        apiPath`/conversations/${conversationId}/messages/${messageId}/attachments/${attachmentId}/labels`,
         body,
         opts.ifVersion === undefined ? {} : { headers: { "If-Match": `"${opts.ifVersion}"` } },
       );
@@ -974,7 +1107,7 @@ export class ChatServer {
       const { data } = await request<S["OpenedAttachment"]>(
         this.#http,
         "POST",
-        `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/views`,
+        apiPath`/conversations/${conversationId}/messages/${messageId}/attachments/${attachmentId}/views`,
       );
       return toOpenedAttachment(data);
     },
@@ -988,7 +1121,7 @@ export class ChatServer {
       const { data } = await request<S["Message"]>(
         this.#http,
         "DELETE",
-        `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}`,
+        apiPath`/conversations/${conversationId}/messages/${messageId}`,
       );
       return toMessage(data);
     },
@@ -1004,10 +1137,60 @@ export class ChatServer {
       const { data } = await request<S["ConversationEventPage"]>(
         this.#http,
         "GET",
-        `/conversations/${conversationId}/events${query(q)}`,
+        apiPath`/conversations/${conversationId}/events` + query(q),
       );
       return toConversationEventPage(data);
     },
+  };
+
+  /** The replies `ai.reply` streams in this process, so a stop webhook can end them. */
+  readonly #replies: RunningReplies = new Map();
+
+  /**
+   * AI replies: an agent, a user with kind `agent`, answers in a conversation
+   * with text that streams to every member's device as the model writes it, and is stored
+   * once as one message when it ends.
+   */
+  readonly ai = {
+    /**
+     * Streams `source`, a model's answer, into the conversation as a reply from the agent
+     * `as`, and answers the reply once it ended. It starts the reply (idempotent by
+     * `clientMessageId`), sends the text every 200 ms from the offset PingSpan holds, so a
+     * retry never repeats text, sends the source's `status` events and re-sends the status
+     * after 10 s of silence, so a slow model is not taken for a gone one, and finishes the
+     * reply when the source ends.
+     *
+     * When a member or your server stops the reply, the source is aborted (pass the
+     * function's signal to your model call) and the stopped reply is answered. A source that
+     * throws sets status `error`, its reply is finished with the text so far, and its error
+     * is thrown. `opts.signal` cancels: the reply is stopped and the call rejects with
+     * `aborted`. Use `@pingspan/ai` to read AI SDK, OpenAI and Anthropic streams.
+     *
+     * @example
+     * await chat.ai.reply(conversationId, (signal) =>
+     *   fromAISDK(streamText({ model, prompt, abortSignal: signal })),
+     * { as: "concierge", parentMessageId: question.id });
+     */
+    reply: (conversationId: string, source: ReplySource, opts: ReplyOptions): Promise<AiReply> =>
+      streamReply(this.#http, this.#replies, conversationId, source, opts),
+
+    /**
+     * Ends the `ai.reply` this process is streaming for the `message.stream_stopped`
+     * webhook `event`, at once, instead of at its next call: its source is aborted. Answers
+     * false when this process streams no such reply, such as when another instance does;
+     * that one learns of the stop from its next call.
+     */
+    handleStopped: (event: MessageStreamStoppedEvent): boolean => stopRunning(this.#replies, event),
+
+    /** A reply as it is now: its text so far while it streams, its stored message once it ended. */
+    get: (replyId: string): Promise<Reply> => getReply(this.#http, replyId),
+
+    /**
+     * Stops a streaming reply with the text it holds; your webhook endpoints get
+     * `message.stream_stopped`. Idempotent with `idempotencyKey`.
+     */
+    stop: (replyId: string, opts?: WriteOptions): Promise<ReplyAnswer> =>
+      endReply(this.#http, replyId, "stop", opts),
   };
 
   readonly hooks = {
@@ -1232,7 +1415,7 @@ export class ChatServer {
       const { data } = await request<S["WebhookEndpoint"]>(
         this.#http,
         "PATCH",
-        `/webhook_endpoints/${encodeURIComponent(id)}`,
+        apiPath`/webhook_endpoints/${id}`,
         body,
         keyed(opts),
       );
@@ -1241,7 +1424,9 @@ export class ChatServer {
 
     /** Remove an endpoint and its pending deliveries. */
     delete: async (id: string): Promise<void> => {
-      await request<null>(this.#http, "DELETE", `/webhook_endpoints/${encodeURIComponent(id)}`);
+      await request<null>(this.#http, "DELETE", apiPath`/webhook_endpoints/${id}`, undefined, {
+        goneOnRetry: true,
+      });
     },
 
     /**
@@ -1253,7 +1438,7 @@ export class ChatServer {
       const { data } = await request<S["WebhookEndpointTestResult"]>(
         this.#http,
         "POST",
-        `/webhook_endpoints/${encodeURIComponent(id)}/test`,
+        apiPath`/webhook_endpoints/${id}/test`,
         body,
         // Each attempt sends a sample, so a lost answer is reported, not repeated. The
         // endpoint has 10 s to answer, so the SDK waits longer than PingSpan does.
@@ -1289,7 +1474,7 @@ export class ChatServer {
       const { data } = await request<S["Report"]>(
         this.#http,
         "POST",
-        `/conversations/${encodeURIComponent(conversationId)}/reports`,
+        apiPath`/conversations/${conversationId}/reports`,
         reportBody(input, reporterId),
         keyed(opts),
       );
@@ -1303,6 +1488,10 @@ export class ChatServer {
       const { data } = await request<S["ReportPage"]>(this.#http, "GET", `/reports${query(q)}`);
       return { data: data.data.map(toReport), hasMore: data.has_more };
     },
+
+    /** Every report, newest first, for `for await`: `list` page after page. */
+    listAll: (q: { reportedUserId?: string; limit?: number } = {}): AsyncGenerator<Report> =>
+      eachItem(byBefore((before) => this.reports.list({ ...q, before }))),
   };
 
   /**
@@ -1324,6 +1513,12 @@ export class ChatServer {
       const { data } = await request<S["PushLogPage"]>(this.#http, "GET", `/push_log${query(q)}`);
       return { data: data.data.map(toPushLogEntry), hasMore: data.has_more };
     },
+
+    /** Every entry, newest first, for `for await`: `list` page after page. */
+    listAll: (
+      q: { userId?: string; deviceId?: string; messageId?: string; limit?: number } = {},
+    ): AsyncGenerator<PushLogEntry> =>
+      eachItem(byBefore((before) => this.pushLog.list({ ...q, before }))),
   };
 
   /**
@@ -1334,19 +1529,7 @@ export class ChatServer {
    */
   readonly requestLog = {
     /** Entries, newest first; `since` is an ISO 8601 time at most 30 days ago. */
-    list: async (
-      q: {
-        requestId?: string;
-        userId?: string;
-        outcome?: "failed" | "succeeded";
-        source?: S["RequestLogEntry"]["source"];
-        operation?: string;
-        caller?: S["RequestLogCaller"]["type"];
-        since?: string;
-        before?: string;
-        limit?: number;
-      } = {},
-    ): Promise<RequestLogPage> => {
+    list: async (q: RequestLogFilter & { before?: string } = {}): Promise<RequestLogPage> => {
       const { data } = await request<S["RequestLogPage"]>(
         this.#http,
         "GET",
@@ -1354,6 +1537,10 @@ export class ChatServer {
       );
       return { data: data.data.map(toRequestLogEntry), hasMore: data.has_more };
     },
+
+    /** Every entry, newest first, for `for await`: `list` page after page. */
+    listAll: (q: RequestLogFilter = {}): AsyncGenerator<RequestLogEntry> =>
+      eachItem(byBefore((before) => this.requestLog.list({ ...q, before }))),
   };
 
   readonly usage = {
@@ -1403,6 +1590,12 @@ export class ChatServer {
       return { data: data.data.map(toWebhookEventRecord), hasMore: data.has_more };
     },
 
+    /** Every event, newest first, for `for await`: `list` page after page. */
+    listAll: (
+      q: { state?: "pending" | "failed"; limit?: number } = {},
+    ): AsyncGenerator<WebhookEventRecord> =>
+      eachItem(byBefore((before) => this.webhookEvents.list({ ...q, before }))),
+
     /**
      * Deliver an event again to its endpoints, with a fresh retry window. It keeps its
      * place in its conversation's order.
@@ -1411,7 +1604,7 @@ export class ChatServer {
       const { data } = await request<S["WebhookEventRecord"]>(
         this.#http,
         "POST",
-        `/webhook_events/${encodeURIComponent(id)}/replay`,
+        apiPath`/webhook_events/${id}/replay`,
         undefined,
         keyed(opts),
       );
@@ -1486,13 +1679,9 @@ export class ChatServer {
      * `token_revoked`.
      */
     delete: async (kid: string): Promise<void> => {
-      await request<null>(
-        this.#http,
-        "DELETE",
-        `/signing_keys/${encodeURIComponent(kid)}`,
-        undefined,
-        { goneOnRetry: true },
-      );
+      await request<null>(this.#http, "DELETE", apiPath`/signing_keys/${kid}`, undefined, {
+        goneOnRetry: true,
+      });
     },
   };
 
@@ -1527,6 +1716,7 @@ export class ChatServer {
         viewPolicyReportDays?: number;
         mediaFilesRequireOwner?: boolean;
         messageVersionsDays?: number;
+        deletedMessageFilesDays?: number;
         sendLimitPerMinute?: number;
         sendLimitPerDay?: number;
         presenceEnabled?: boolean;
@@ -1549,6 +1739,7 @@ export class ChatServer {
         view_policy_report_days: u.viewPolicyReportDays,
         media_files_require_owner: u.mediaFilesRequireOwner,
         message_versions_days: u.messageVersionsDays,
+        deleted_message_files_days: u.deletedMessageFilesDays,
         send_limit_per_minute: u.sendLimitPerMinute,
         send_limit_per_day: u.sendLimitPerDay,
         presence_enabled: u.presenceEnabled,
@@ -1670,7 +1861,7 @@ export class ChatServer {
       const { data } = await request<S["MediaService"]>(
         this.#http,
         "GET",
-        `/media_services/${service}`,
+        apiPath`/media_services/${service}`,
       );
       return toMediaService(data);
     },
@@ -1685,7 +1876,7 @@ export class ChatServer {
       const { data } = await request<S["MediaService"]>(
         this.#http,
         "PUT",
-        `/media_services/${m.service}`,
+        apiPath`/media_services/${m.service}`,
         mediaServiceBody(m),
         // The check fetches the test file up to three times, 8 s each, so the SDK waits
         // longer than that; saving the same keys again is safe, so one retry is too.
@@ -1700,7 +1891,9 @@ export class ChatServer {
      * `media_service_not_configured`, and its files' `url` is empty until keys are set again.
      */
     delete: async (service: MediaServiceName): Promise<void> => {
-      await request<null>(this.#http, "DELETE", `/media_services/${service}`);
+      await request<null>(this.#http, "DELETE", apiPath`/media_services/${service}`, undefined, {
+        goneOnRetry: true,
+      });
     },
   };
 
@@ -1818,7 +2011,7 @@ export class ChatServer {
       const { data } = await request<S["CreatedApiKey"]>(
         this.#http,
         "POST",
-        `/api_keys/${encodeURIComponent(keyId)}/rotate`,
+        apiPath`/api_keys/${keyId}/rotate`,
         undefined,
         keyed(opts),
       );
@@ -1833,7 +2026,7 @@ export class ChatServer {
       const { data } = await request<S["ApiKey"]>(
         this.#http,
         "POST",
-        `/api_keys/${encodeURIComponent(keyId)}/revoke`,
+        apiPath`/api_keys/${keyId}/revoke`,
         undefined,
         keyed(opts),
       );
@@ -1895,7 +2088,7 @@ export class ChatServer {
       const { data } = await request<S["PushProvider"]>(
         this.#http,
         "GET",
-        `/push_providers/${encodeURIComponent(name)}`,
+        apiPath`/push_providers/${name}`,
       );
       return toPushProvider(data);
     },
@@ -1931,7 +2124,7 @@ export class ChatServer {
       const { data } = await request<S["PushProvider"]>(
         this.#http,
         "PATCH",
-        `/push_providers/${encodeURIComponent(name)}`,
+        apiPath`/push_providers/${name}`,
         body,
         keyed(opts),
       );
@@ -1940,7 +2133,9 @@ export class ChatServer {
 
     /** Remove a provider with its template overrides. */
     delete: async (name: string): Promise<void> => {
-      await request<null>(this.#http, "DELETE", `/push_providers/${encodeURIComponent(name)}`);
+      await request<null>(this.#http, "DELETE", apiPath`/push_providers/${name}`, undefined, {
+        goneOnRetry: true,
+      });
     },
   };
 
@@ -1987,6 +2182,8 @@ export class ChatServer {
         this.#http,
         "DELETE",
         `${templatePath(t.kind, t.platform)}${query({ provider: t.provider, locale: t.locale })}`,
+        undefined,
+        { goneOnRetry: true },
       );
     },
 
@@ -2038,14 +2235,25 @@ export class ChatServer {
 }
 
 const templatePath = (kind: PushTemplateKind, platform: PushPlatform) =>
-  `/push_templates/${encodeURIComponent(kind)}/${encodeURIComponent(platform)}`;
+  apiPath`/push_templates/${kind}/${platform}`;
 
 const devicePath = (userId: string, deviceId: string) =>
-  `/users/${encodeURIComponent(userId)}/devices/${encodeURIComponent(deviceId)}`;
+  apiPath`/users/${userId}/devices/${deviceId}`;
 
 const blockPath = (userId: string, blockedUserId: string) =>
-  `/users/${encodeURIComponent(userId)}/blocks/${encodeURIComponent(blockedUserId)}`;
+  apiPath`/users/${userId}/blocks/${blockedUserId}`;
 
+export type {
+  AgentState,
+  AiReply,
+  Reply,
+  ReplyAnswer,
+  ReplyChunk,
+  ReplyFinishReason,
+  ReplyOptions,
+  ReplySource,
+  ReplyStatus,
+} from "./ai.js";
 export {
   type CliAccount,
   type CliEnvironmentToken,
@@ -2056,7 +2264,7 @@ export {
   CommandLineSignIn,
   type CommandLineSignInOptions,
 } from "./cli.js";
-export { ChatError, idempotencyRetryHint } from "./errors.js";
+export { ChatError, type ChatErrorDetails, idempotencyRetryHint } from "./errors.js";
 export type { UploadProgress } from "./http.js";
 export type { PresenceSettings } from "./presence.js";
 export type {
@@ -2133,6 +2341,7 @@ export type {
   UserExportItem,
   UserExportPage,
   UserFlags,
+  UserKind,
   ViewPolicy,
   WebhookDelivery,
   WebhookEndpoint,
@@ -2147,6 +2356,7 @@ export type { UnreadCounts } from "./unread.js";
 export type { ManagedFile, NewFile, UploadInput } from "./upload.js";
 export {
   type AttachmentClosedEvent,
+  type AttachmentHeldEvent,
   type AttachmentOpenedEvent,
   type AttachmentReleasedEvent,
   assertWebhookSecret,
@@ -2165,6 +2375,7 @@ export {
   type DeleteKind,
   type MessageCreatedEvent,
   type MessageDeletedEvent,
+  type MessageStreamStoppedEvent,
   type MessageUpdatedEvent,
   type PushFailedEvent,
   type PushProviderFailingEvent,

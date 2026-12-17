@@ -89,6 +89,7 @@ async function inboxWith(queued: QueuedWrite[] = [], store?: MemoryStore, hidden
     queuedOwnWrites: async () => queued,
     state: "connected",
     connection: 1,
+    waitOnConnection: (ms: number) => new Promise<boolean>((r) => setTimeout(() => r(true), ms)),
     ack: () => {},
     presence: { receive: () => {} },
     ...(store ? { store, storeOwned: async () => true } : {}),

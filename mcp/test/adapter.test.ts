@@ -21,7 +21,13 @@ function memoryPool(rows: Row[]): Pool {
   const query = async (text: string, params: unknown[]) => {
     const [model, value] = params as [string, string];
     if (text.startsWith("INSERT")) {
-      const [, id, payload, , uid] = params as [string, string, Row["payload"], unknown, string | null];
+      const [, id, payload, , uid] = params as [
+        string,
+        string,
+        Row["payload"],
+        unknown,
+        string | null,
+      ];
       const at = rows.findIndex((r) => r.model === model && r.id === id);
       const row = { model, id, payload: structuredClone(payload), uid, consumed: null };
       if (at === -1) rows.push(row);
@@ -41,11 +47,15 @@ function memoryPool(rows: Row[]): Pool {
     const byUid = text.includes("uid = $2");
     const found = rows.filter((r) => r.model === model && (byUid ? r.uid : r.id) === value);
     return {
-      rows: found.map((r) => ({ id: r.id, payload: structuredClone(r.payload), consumed: r.consumed })),
+      rows: found.map((r) => ({
+        id: r.id,
+        payload: structuredClone(r.payload),
+        consumed: r.consumed,
+      })),
       rowCount: found.length,
     };
   };
-  return { query } as unknown as Pool;
+  return { query } as never;
 }
 
 const keys = () => new RecordKeys(randomBytes(32), randomBytes(32));
@@ -124,7 +134,13 @@ test("a record moved to another id does not open, and is not found", async () =>
 
 test("a session stored with its plain cookie id, before ids were hidden, is not found", async () => {
   const rows: Row[] = [
-    { model: "Session", id: "plain-id", payload: { jti: "plain-id", uid: "u1" }, uid: "u1", consumed: null },
+    {
+      model: "Session",
+      id: "plain-id",
+      payload: { jti: "plain-id", uid: "u1" },
+      uid: "u1",
+      consumed: null,
+    },
   ];
   const sessions = new PostgresAdapter("Session", memoryPool(rows), keys());
   assert.equal(await sessions.findByUid("u1"), undefined);

@@ -57,10 +57,7 @@ test("docs_search asks the docs search URL for JSON and returns its results", as
   const result = await call(client, "docs_search", { query: "  verify webhooks " });
   assert.equal(result.error, false);
   assert.deepEqual(result.data, answer);
-  assert.equal(
-    docs.seen[0]?.url,
-    "https://pingspan.dev/docs/.well-known/search?q=verify+webhooks",
-  );
+  assert.equal(docs.seen[0]?.url, "https://pingspan.dev/docs/.well-known/search?q=verify+webhooks");
   assert.equal(docs.seen[0]?.headers["Accept"], "application/json");
   assert.equal(docs.seen[0]?.headers["Authorization"], `Bearer ${"k".repeat(32)}`);
 });
@@ -177,12 +174,17 @@ test("docs_read reports a page whose body stops partway as unavailable", async (
 
 test("docs_read reads a published url from a search on another docs host, without userinfo", async () => {
   const docs = host(() => new Response("# Receive webhooks\n"));
-  const client = await connect(new Docs({ baseUrl: "http://localhost:8787/docs", fetch: docs.fetch }));
+  const client = await connect(
+    new Docs({ baseUrl: "http://localhost:8787/docs", fetch: docs.fetch }),
+  );
   const published = await call(client, "docs_read", {
     path: "https://pingspan.dev/docs/guides/webhooks/",
   });
   assert.equal(published.error, false);
-  assert.equal((published.data as { url: string }).url, "http://localhost:8787/docs/guides/webhooks/");
+  assert.equal(
+    (published.data as { url: string }).url,
+    "http://localhost:8787/docs/guides/webhooks/",
+  );
   const credentials = await call(client, "docs_read", {
     path: "http://user:pass@localhost:8787/docs/guides/webhooks/",
   });
@@ -197,7 +199,10 @@ test("docs_read reads a published url from a search on another docs host, withou
   );
   const missing = await call(
     await connect(
-      new Docs({ baseUrl: "http://localhost:8787/docs", fetch: async () => new Response("", { status: 404 }) }),
+      new Docs({
+        baseUrl: "http://localhost:8787/docs",
+        fetch: async () => new Response("", { status: 404 }),
+      }),
     ),
     "docs_read",
     { path: "/docs/nope/" },

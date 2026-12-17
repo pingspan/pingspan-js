@@ -4,7 +4,8 @@
 // restart from where it stopped and sends what the user wrote while offline. MemoryStore
 // is the in-memory adapter; @pingspan/react-native adds one on SQLite.
 
-import { activityMicros } from "./activity.js";
+import { newestFirst } from "./activity.js";
+import type { Draft } from "./composer.js";
 import type { InboxEntry } from "./inbox.js";
 import { isNewerCopy, type Message } from "./types.js";
 import type { UnreadCounts } from "./unread.js";
@@ -109,6 +110,14 @@ export interface ChatStore {
   unreadTotals?(): Promise<UnreadCounts | null>;
   saveUnreadTotals?(counts: UnreadCounts): Promise<void>;
   /**
+   * The composer's unsent draft of a conversation, or null when none was saved. A store
+   * without it keeps no drafts: they last as long as the client. `clear` deletes them, so
+   * the next user never sees one; `deleteConversation` keeps them.
+   */
+  draft?(conversationId: string): Promise<Draft | null>;
+  /** Saves a conversation's draft, or deletes it for null. */
+  saveDraft?(conversationId: string, draft: Draft | null): Promise<void>;
+  /**
    * The install's id, kept across sign-outs, for a store that outlives the app. A client
    * given no `deviceId` names this one to the socket and to `registerDevice`.
    */
@@ -184,6 +193,8 @@ function deferredStore(opening: Promise<ChatStore>): ChatStore {
     saveInbox: call("saveInbox"),
     unreadTotals: call("unreadTotals"),
     saveUnreadTotals: call("saveUnreadTotals"),
+    draft: call("draft"),
+    saveDraft: call("saveDraft"),
   } as ChatStore;
   deferred.set(opening, wrapper);
   openingOf.set(wrapper, opening);
@@ -219,6 +230,7 @@ export class MemoryStore implements ChatStore {
   readonly #inbox = new Map<string, InboxEntry>();
   #inboxPlace: Omit<StoredInbox, "entries"> | null = null;
   #unread: UnreadCounts | null = null;
+  readonly #drafts = new Map<string, Draft>();
 
   constructor(
     opts: { messagesPerConversation?: number; conversations?: number; inboxEntries?: number } = {},
@@ -310,6 +322,16 @@ export class MemoryStore implements ChatStore {
     this.#inbox.clear();
     this.#inboxPlace = null;
     this.#unread = null;
+    this.#drafts.clear();
+  }
+
+  async draft(conversationId: string): Promise<Draft | null> {
+    return this.#drafts.get(conversationId) ?? null;
+  }
+
+  async saveDraft(conversationId: string, draft: Draft | null): Promise<void> {
+    if (draft === null) this.#drafts.delete(conversationId);
+    else this.#drafts.set(conversationId, draft);
   }
 
   async inbox(): Promise<StoredInbox | null> {
@@ -341,7 +363,8 @@ export class MemoryStore implements ChatStore {
 
   /**
    * Marks a conversation used now, and lets the least recently used past the bound go,
-   * except one with queued writes: a refusal must still undo what the app showed of it.
+   * except one with queued writes (a refusal must still undo what the app showed of it)
+   * and this one, which the caller just saved.
    */
   #use(conversationId: string) {
     this.#used.delete(conversationId);
@@ -349,7 +372,7 @@ export class MemoryStore implements ChatStore {
     const queued = new Set([...this.#writes.values()].map((w) => w.conversationId));
     for (const id of this.#used.keys()) {
       if (this.#used.size <= this.#conversations) return;
-      if (queued.has(id)) continue;
+      if (queued.has(id) || id === conversationId) continue;
       this.#messages.delete(id);
       this.#positions.delete(id);
       this.#used.delete(id);
@@ -363,13 +386,4 @@ export class MemoryStore implements ChatStore {
     const oldest = [...held.values()].sort((a, b) => a.seq - b.seq);
     for (const m of oldest.slice(0, held.size - this.#limit)) held.delete(m.id);
   }
-}
-
-/** Inbox entries in the server's order: newest activity first, then conversation id. */
-function newestFirst(entries: InboxEntry[]): InboxEntry[] {
-  return entries.sort(
-    (a, b) =>
-      activityMicros(b.lastActivityAt) - activityMicros(a.lastActivityAt) ||
-      (b.conversation.id < a.conversation.id ? -1 : 1),
-  );
 }

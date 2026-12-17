@@ -32,7 +32,7 @@
           }
         ],
         "summary": "Mint a short-lived user token (secret key only)",
-        "description": "Changes nothing, so a retry is safe: it mints another token, and both work until\nthey expire.\n",
+        "description": "Changes nothing, so a retry is safe: it mints another token, and both work until\nthey expire. A deactivated user gets none (403 `user_deactivated`), nor does an\nagent user (422 `agent_user`), which only a secret key acts as.\n",
         "requestBody": {
           "required": true,
           "content": {
@@ -81,7 +81,7 @@
           }
         ],
         "summary": "List users, newest first (secret key only)",
-        "description": "The environment's users, newest first, a page at a time. A user being erased\n(deleteUser) is listed, deactivated, until the erasure is done.\n\n`search` finds users whose id starts with it, or whose name starts with it in any\ncase. `status` keeps only the users with that status (UserStatus). Read the next\npage with `next_cursor`, the one before with `previous_cursor`; a cursor keeps the\nsearch and status it was read with, so pass the same ones. No total is returned:\ncounting every user of a large environment on each page would be slow.\n",
+        "description": "The environment's users, newest first, a page at a time. A user being erased\n(deleteUser) is listed, deactivated, until the erasure is done.\n\n`search` finds users whose id starts with it, or whose name starts with it in any\ncase. `status` keeps only the users with that status (UserStatus), and `kind` only\npeople or only agents (UserKind). Read the next page with `next_cursor`, the one\nbefore with `previous_cursor`; a cursor keeps the search, status and kind it was\nread with, so pass the same ones. No total is returned:\ncounting every user of a large environment on each page would be slow.\n",
         "parameters": [
           {
             "name": "search",
@@ -98,6 +98,13 @@
             "in": "query",
             "schema": {
               "$ref": "#/components/schemas/UserStatus"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/UserKind"
             }
           },
           {
@@ -200,9 +207,13 @@
           }
         ],
         "summary": "Create or update a user (secret key only)",
+        "description": "Creates the user, or replaces its name, image and metadata. `kind` makes the user\nan agent or a person again; left out, it keeps the kind. A `send_only`\nkey cannot set it (403 `forbidden`), as it cannot set flags. Turning a\nperson into an agent closes their open sockets with 4003 `agent_user` once it is\nstored, their user tokens stop working and their devices get no pushes (reason\n`agent`); when the sockets could not be closed\nyet the answer is 503 `unavailable` with the change saved, so retry the same\nrequest. With `If-None-Match: *` the call only creates: when a user already has\nthe id it changes nothing and answers 412 `user_exists`.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/UserId"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatchUser"
           }
         ],
         "requestBody": {
@@ -342,7 +353,7 @@
           }
         ],
         "summary": "How many messages a user has sent and conversations they are in (secret key only)",
-        "description": "Counted when asked, each up to 10,000: a count of 10,000 means 10,000 or more.\n`messages_sent` counts the user's messages that are not deleted, in conversations\nthat are not deleted, shadowed ones included; `conversations` counts the\nconversations they are a member of that are not deleted. Nothing of what the\nmessages say is read.\n",
+        "description": "Counted when asked, each up to 10,000: a count of 10,000 means 10,000 or more.\n`messages_sent` counts the user's messages that are not deleted, in conversations\nthat are not deleted, shadowed ones included; `conversations` counts the\nconversations they are a member of that are not deleted. An agent (kind agent)\nalso has `replies`, its streamed replies (AgentReplyStats). Nothing of what the\nmessages say is read.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/UserId"
@@ -395,6 +406,53 @@
         "responses": {
           "200": {
             "description": "The user's unread totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadCounts"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/users/{user_id}/read": {
+      "post": {
+        "operationId": "markAllReadForUser",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "mcp_test"
+            ]
+          }
+        ],
+        "summary": "Mark every conversation read for a user (secret key only)",
+        "description": "`markAllRead` for the user `user_id` names, such as after they cleared their\nnotifications in another of your surfaces, with the same effects as their own.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The user's unread totals after the change",
+            "headers": {
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -598,6 +656,45 @@
         "responses": {
           "200": {
             "description": "The user's unread totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadCounts"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/read": {
+      "post": {
+        "operationId": "markAllRead",
+        "security": [
+          {
+            "bearer": [
+              "user"
+            ]
+          }
+        ],
+        "summary": "Mark every conversation read (user token only)",
+        "description": "Marks every conversation the user's inbox shows read up to its latest message, in\none request however many there are: the conversations `getMyUnreadCounts` counts,\nmuted ones included, but not a message request the user has not accepted. Each\nis read as `markRead` reads it up to its last message: both receipts move\nforward, the unread and mention counts become 0, and a mark from `markUnread`\nclears. The answer is the user's unread totals after it.\n\nThe request changes only the user's own member rows, so it returns at once. What\na read tells others is queued with it and told shortly after, in batches: as for a\nread, every member gets `member.read` where the read receipt moved and the other\nmembers `member.delivered` where the delivery receipt moved, and the user's devices get `inbox.updated` for each conversation and the\nsilent push that clears a conversation's notifications from a device that shows\none (see `markRead`). Each event carries the receipt as stored when it goes out,\nso one that comes again or late never moves a receipt back. If those events\ncannot go out, the reads stay: members read the receipts when they next load the\nconversation, and the user's devices with `syncInbox`.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The user's unread totals after the change",
+            "headers": {
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2161,6 +2258,379 @@
         }
       }
     },
+    "/conversations/{conversation_id}/replies": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ConversationId"
+        }
+      ],
+      "post": {
+        "operationId": "startReply",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "send_only"
+            ]
+          }
+        ],
+        "summary": "Start an agent's streamed reply (idempotent by client_message_id)",
+        "description": "Starts an AI reply from the agent `sender_id` (a user with kind agent) and stores\nits message at once, empty and streaming, so every member sees it arrive as\n`message.new` with `stream.state` streaming. Send its text with appendReplyPart,\nsay what the agent is doing with setReplyStatus, and end it with finishReply; a\nmember may stop it with stopReply first. Members get the text as `message.delta`\nsocket frames while it streams. A reply that gets no part, status or end for 30\nseconds ends `interrupted` with the text it holds.\n\nThe finished reply is stored once, after the pre-send hook sees its whole text,\ncounts as one message, and is pushed as a send is; its parts are not counted and\nnot stored. A sender that is not an agent is refused with 422 not_an_agent. While\nthe environment already has its fair-use number of replies streaming at once, a\nstart is refused with 429 too_many_streams and Retry-After; retry once one ends.\nA start is refused, as a send is, while the organization is at its monthly message\nlimit (429 usage_limit_reached) or the conversation takes no messages. A retry\nwith the same client_message_id returns the reply already started; one whose\nclient_message_id the agent already used for a message that is not a reply is\nrefused with 409 client_message_id_in_use.\n",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartReplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Retry of a reply already started; the reply's id and its message as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyAnswer"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Reply started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyAnswer"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/replies": {
+      "get": {
+        "operationId": "listReplies",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "read_only"
+            ]
+          },
+          {
+            "bearer": [
+              "mcp_test"
+            ]
+          }
+        ],
+        "summary": "List the replies streaming now, oldest first (secret key only)",
+        "description": "The environment's replies still streaming, the oldest first, or only those of the\nagent `sender_id`: their ids, when each started and the agent's last status, never\ntheir text. `streaming` counts every reply the filter keeps, past `limit` too;\nthe fair-use cap on replies streaming at once bounds it, so there is no next page.\nA `sender_id` that names no user lists none.\n",
+        "parameters": [
+          {
+            "name": "sender_id",
+            "in": "query",
+            "description": "Only the replies of this agent.",
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The replies streaming now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamingReplyList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/replies/{reply_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReplyId"
+        }
+      ],
+      "get": {
+        "operationId": "getReply",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "read_only"
+            ]
+          },
+          {
+            "bearer": [
+              "user"
+            ]
+          }
+        ],
+        "summary": "A reply as it is now",
+        "description": "While the reply streams: its text so far, its length in Unicode code points and\nthe agent's last status. Once it ended: `state` done and its stored message. A\ndevice calls it after a gap in its `message.delta` offsets, or when it reconnects\nor resumes while it shows a streaming message, then applies later deltas from\n`length`. A user token reads only a reply its user is a member who sees; anyone\nelse gets 404 not_found, as does a key of another environment.\n",
+        "responses": {
+          "200": {
+            "description": "The reply now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reply"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/replies/{reply_id}/parts": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReplyId"
+        }
+      ],
+      "post": {
+        "operationId": "appendReplyPart",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "send_only"
+            ]
+          }
+        ],
+        "summary": "Append text to a streaming reply",
+        "description": "Adds `text` at `offset`, the number of Unicode code points (not UTF-16 units or\nbytes) already sent, and answers the length the reply holds after it. A part that\nstarts behind that length is trimmed to what is new, so a retry never repeats text;\none that starts past it is refused with 409 offset_gap: resend from the length the\nerror names, or read it with getReply. A reply holds at most 20,000 characters (413\nreply_too_long). After the reply ended, parts are refused with 409 reply_ended.\nParts count toward the secret key's rate limit, but not as API calls for fair use:\nthe reply counts as its start and finish. A part that succeeded is not in the\nrequest log either; a refused one is.\n",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppendReplyPartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The length the reply holds now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyLength"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/replies/{reply_id}/status": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReplyId"
+        }
+      ],
+      "post": {
+        "operationId": "setReplyStatus",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "send_only"
+            ]
+          }
+        ],
+        "summary": "Say what the agent is doing while its reply streams",
+        "description": "Sends an `agent_status` socket frame to the members at once: `thinking`, `tool`\nwith a `label` such as \"Searching flights\", `writing` or `error`. Nothing is\nstored; a device that connects later gets the last status. The status clears when\nthe reply ends. As a part, it counts toward the secret key's rate limit, but not as\nan API call for fair use, and one that succeeded is not in the request log.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The status the members got",
+            "headers": {
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/replies/{reply_id}/finish": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReplyId"
+        }
+      ],
+      "post": {
+        "operationId": "finishReply",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "send_only"
+            ]
+          }
+        ],
+        "summary": "Finish a reply and store its text once",
+        "description": "Ends the reply: the pre-send hook sees its whole text, then the text is stored with\n`stream.state` done and `finish_reason` done, counted as one message, sent to the\nmembers as `message.updated` and to your webhook endpoints as `message.updated`,\nand pushed as a send is. The members already saw the text stream, so a hook's\n`rewrite` replaces it and a `reject` deletes the message (`finish_reason`\nrejected). A reply that holds no text is deleted. A hook that fails closed answers\n503 moderation_unavailable and the reply keeps streaming, so retry.\n\nSend an Idempotency-Key: a retry with it after the reply ended answers what the\nfirst call answered. Without one, a finish of an ended reply answers 409\nreply_ended.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reply's id and its stored message",
+            "headers": {
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyAnswer"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/replies/{reply_id}/stop": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReplyId"
+        }
+      ],
+      "post": {
+        "operationId": "stopReply",
+        "security": [
+          {
+            "bearer": [
+              "full"
+            ]
+          },
+          {
+            "bearer": [
+              "send_only"
+            ]
+          },
+          {
+            "bearer": [
+              "user"
+            ]
+          }
+        ],
+        "summary": "Stop a streaming reply with the text so far",
+        "description": "Ends the reply as `stopped` with the text it holds, stored as finishReply stores\nit, and sends your webhook endpoints `message.stream_stopped`, so your agent's\nserver stops the model; later parts answer 409 reply_ended. A member stops it from\na device with this call or the socket's `stop_reply` frame; a user token stops only\na reply its user is a member who sees, and anyone else gets 404 not_found.\nTaking the agent out of the conversation stops its reply the same way.\n\nSend an Idempotency-Key: a retry with it after the reply ended answers what the\nfirst call answered.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reply's id and its stored message",
+            "headers": {
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyAnswer"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/conversations/{conversation_id}/messages": {
       "parameters": [
         {
@@ -2917,7 +3387,7 @@
           }
         ],
         "summary": "Report another member of a conversation",
-        "description": "Reports `reported_user_id`, another member of the conversation, as the caller: a\nuser token's user, or `reporter_id` with a secret key. `message_id` may name one\nmessage the reported user sent and the reporter can see; a deleted one has no\ncontent left to keep (409 message_deleted). The report keeps a copy\nof that message and of the 20 messages before it (or of the latest 20, without a\nmessage), as the reporter sees them, so the evidence stays when they are edited or\ndeleted later, and never shows a message shadowed from the reporter. `reason` is\nyour app's own name for why, such as `spam` or `harassment`; `note` is the\nreporter's own words.\n\nThe report also keeps the reported message's uploaded files (managed attachments)\nfor the environment's report_retention_days, 180 unless changed: their links in the\nreport's copy keep working when the message is deleted, its conversation purged or\neither user erased. Until then, a report by or about an erased user stays, with\nthat user's id as it was when reported and reporter_deleted or\nreported_user_deleted true, and goes when its hold ends. When a third member is\nerased, their messages in the copy become tombstones without a sender (as a\ndelete renders them, with `deleted_at` the time they were taken out of the copy\nunless the message was deleted before), and their reactions and mentions go from\nthe others. A report made while their erasure runs leaves them out the same way.\n\nWhile the environment's message_versions_days is above 0, the report also copies\nthe reported message's earlier versions (`message_versions`, listMessageVersions),\nso it shows what the sender wrote before an edit. The copy lives as long as the\nreport; the answer to a user token leaves it out.\n\nThe report is stored and sent to your webhook endpoints as `report.created`; list\nreports with listReports. Reporting blocks no one and changes nothing in the\nconversation: block the user too when your app offers \"report and block\". A\nreport can be made in a frozen or archived conversation, and in a deleted one\nuntil its messages are purged, so a user can still report someone after the\nconversation was deleted. There a user token's answer leaves out the evidence\n(`message` is null and `context` empty), since the conversation is closed to its\nmembers; the stored report, listReports and `report.created` keep it.\n\nA reporter makes one report of a user per message, and one naming no message, in\neach conversation. Reporting the same again answers 200 with the stored report,\nits first `reason` and `note` included, and sends no event.\n",
+        "description": "Reports `reported_user_id`, another member of the conversation, as the caller: a\nuser token's user, or `reporter_id` with a secret key. `message_id` may name one\nmessage the reported user sent and the reporter can see. A deleted one can be\nreported while the environment keeps its earlier versions (message_versions_days):\nthe copy is its tombstone and `message_versions` holds what it said; with no\nversion left there is nothing to keep (409 message_deleted). The report keeps a copy\nof that message and of the 20 messages before it (or of the latest 20, without a\nmessage), as the reporter sees them, so the evidence stays when they are edited or\ndeleted later, and never shows a message shadowed from the reporter. `reason` is\nyour app's own name for why, such as `spam` or `harassment`; `note` is the\nreporter's own words.\n\nThe report also keeps the reported message's uploaded files (managed attachments)\nfor the environment's report_retention_days, 180 unless changed: their links in the\nreport's copy keep working when the message is deleted, its conversation purged or\neither user erased. Until then, a report by or about an erased user stays, with\nthat user's id as it was when reported and reporter_deleted or\nreported_user_deleted true, and goes when its hold ends. When a third member is\nerased, their messages in the copy become tombstones without a sender (as a\ndelete renders them, with `deleted_at` the time they were taken out of the copy\nunless the message was deleted before), and their reactions and mentions go from\nthe others. A report made while their erasure runs leaves them out the same way.\n\nWhile the environment's message_versions_days is above 0, the report also copies\nthe reported message's earlier versions (`message_versions`, listMessageVersions),\nso it shows what the sender wrote before an edit. The copy lives as long as the\nreport; the answer to a user token leaves it out.\n\nThe report is stored and sent to your webhook endpoints as `report.created`; list\nreports with listReports. Reporting blocks no one and changes nothing in the\nconversation: block the user too when your app offers \"report and block\". A\nreport can be made in a frozen or archived conversation, and in a deleted one\nuntil its messages are purged, so a user can still report someone after the\nconversation was deleted. There a user token's answer leaves out the evidence\n(`message` is null and `context` empty), since the conversation is closed to its\nmembers; the stored report, listReports and `report.created` keep it.\n\nA reporter makes one report of a user per message, and one naming no message, in\neach conversation. Reporting the same again answers 200 with the stored report,\nits first `reason` and `note` included, and sends no event.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -3712,7 +4182,7 @@
           }
         ],
         "summary": "The request log, newest first (secret key only)",
-        "description": "One entry for each API request the environment's secret keys, user tokens and\nagents made, and for each socket frame that failed, kept 30 days. The\ndashboard's own requests are left out, and so are requests refused before their\ncredential named an environment. No body is kept: an entry has the request's\nmethod, path, status, error, duration and caller, never message text, tokens or\nkeys. An entry shows within about two seconds of its request's answer; a few can\nbe lost if a server stops. Find a request by the request id its answer carried\n(`X-Request-Id`, or `request_id` in an error), or filter by outcome, source,\noperation, caller or user.\n",
+        "description": "One entry for each API request the environment's secret keys, user tokens and\nagents made, and for each socket frame that failed, kept 30 days. The\ndashboard's own requests are left out, and so are requests refused before their\ncredential named an environment and a streamed reply's appendReplyPart and\nsetReplyStatus calls that succeeded, several a second for each reply; a refused\none is logged. No body is kept: an entry has the request's\nmethod, path, status, error, duration and caller, never message text, tokens or\nkeys. An entry shows within about two seconds of its request's answer; a few can\nbe lost if a server stops. Find a request by the request id its answer carried\n(`X-Request-Id`, or `request_id` in an error), or filter by outcome, source,\noperation, caller or user.\n",
         "parameters": [
           {
             "name": "request_id",
@@ -7828,6 +8298,29 @@
         }
       }
     },
+    "attachmentHeld": {
+      "post": {
+        "operationId": "attachmentHeld",
+        "summary": "The time to keep a deleted message's media service files changed, sent to your webhook endpoints",
+        "description": "Sent when the time PingSpan holds a deleted message's Cloudflare Images or Stream\nfiles changes after its attachment.released, while the environment keeps a deleted\nmessage's files (deleted_message_files_days). A report made in that window holds\nthem for report_retention_days: `held_until` is the new, later end; keep the file\nuntil then, since the report shows it. They go sooner with their sender's erasure,\nthe plan's history limit or their conversation's purge: `held_until` is then null,\nand the file can be deleted now (or at the end of a report that still holds it,\ngiven instead). Files are named by service and the key the send gave. The event\nfollows the message's attachment.released: the latest one for a file is its\ncurrent end.\n\nSigned per the Standard Webhooks specification; webhook-id is the event id, the same\non every attempt, so use it to drop duplicates. Answer any 2xx within 10 seconds.\nAnything else is retried with exponential backoff for 72 hours, then marked failed.\nAn endpoint that has failed for 3 days is disabled.\n",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentHeldEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Received; any 2xx counts"
+          }
+        }
+      }
+    },
     "attachmentOpened": {
       "post": {
         "operationId": "attachmentOpened",
@@ -7840,6 +8333,29 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AttachmentOpenedEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Received; any 2xx counts"
+          }
+        }
+      }
+    },
+    "messageStreamStopped": {
+      "post": {
+        "operationId": "messageStreamStopped",
+        "summary": "A member or your server stopped an AI reply, sent to your webhook endpoints",
+        "description": "Sent once when an AI reply ends as stopped: a member's stopReply or socket\n`stop_reply`, your server's stopReply, or the agent taken out of the conversation.\nStop the model that writes `reply_id`: its later parts answer 409 reply_ended.\n`message` is the reply as stored, with the text sent before the stop;\n`stopped_by` is the member who stopped it, or null for your server and for the\nagent's removal. The message also reaches your endpoints as message.updated, or\nmessage.deleted when it held no text.\n\nSigned per the Standard Webhooks specification; webhook-id is the event id, the same\non every attempt, so use it to drop duplicates. Answer any 2xx within 10 seconds.\nAnything else is retried with exponential backoff for 72 hours, then marked failed.\nAn endpoint that has failed for 3 days is disabled.\n",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageStreamStoppedEvent"
               }
             }
           }
@@ -8078,6 +8594,18 @@
           "pattern": "^(\\*|\"(0|[1-9][0-9]{0,17})\")$"
         }
       },
+      "IfNoneMatchUser": {
+        "name": "If-None-Match",
+        "in": "header",
+        "required": false,
+        "description": "`*` makes the call create the user only, as RFC 9110 defines it for PUT: when a\nuser already has the id, or one with it is still being erased, nothing changes\nand the call fails with 412 `user_exists` (409 `user_being_deleted` for the\nerasure). The check and the write are one step, so a user your server creates at\nthe same moment is never changed. Without the header the call creates or replaces.\n",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "*"
+          ]
+        }
+      },
       "ApiKeyId": {
         "name": "key_id",
         "in": "path",
@@ -8110,6 +8638,17 @@
         "schema": {
           "type": "string",
           "pattern": "^cnv_"
+        }
+      },
+      "ReplyId": {
+        "name": "reply_id",
+        "in": "path",
+        "required": true,
+        "description": "The reply's id, as startReply answered it.",
+        "schema": {
+          "type": "string",
+          "pattern": "^rpl_",
+          "maxLength": 64
         }
       },
       "MessageId": {
@@ -9872,6 +10411,13 @@
         "x-max-bytes": 16384,
         "description": "Your own JSON object, stored and returned as sent: at most 16,384 bytes (16 KB) as\ncompact JSON. Every copy carries it, in the change feed, webhooks and reports.\n"
       },
+      "CustomType": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9_.-]+$",
+        "description": "What kind of message this is in your app, such as `flight_options` or\n`order_update`: 1 to 64 characters from a-z, 0-9, `_`, `.` and `-`. PingSpan stores\nand returns it without reading it.\n"
+      },
       "CreateTokenRequest": {
         "type": "object",
         "required": [
@@ -10050,6 +10596,7 @@
           "attachment_link_ttl_seconds",
           "report_retention_days",
           "message_versions_days",
+          "deleted_message_files_days",
           "send_limit_per_minute",
           "send_limit_per_day",
           "presence_enabled",
@@ -10114,6 +10661,9 @@
           },
           "message_versions_days": {
             "$ref": "#/components/schemas/MessageVersionsDays"
+          },
+          "deleted_message_files_days": {
+            "$ref": "#/components/schemas/DeletedMessageFilesDays"
           },
           "send_limit_per_minute": {
             "$ref": "#/components/schemas/SendLimitPerMinute"
@@ -10258,7 +10808,13 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 90,
-        "description": "How many days an edit or a delete keeps the message's earlier content, for safety\nreviews: read it with listMessageVersions (secret key only), and a report copies\nthe reported message's earlier versions. A version keeps its attachments' records;\nthe bytes of uploaded files still go with a deleted message, unless a report\nholds them, so their links stop working. exportUser includes a user's versions. 0 keeps none, as a new environment has\nit, so an edit replaces the content and a delete erases it everywhere. A change\napplies to edits and deletes made after it; kept versions stay until their own\ntime is up. They go sooner with their message's conversation, the history limit\nof your plan, or the erasure of their sender (deleteUser). A user token never\nreads them.\n"
+        "description": "How many days an edit or a delete keeps the message's earlier content, for safety\nreviews: read it with listMessageVersions (secret key only), and a report copies\nthe reported message's earlier versions. A version keeps its attachments' records;\nthe bytes of uploaded files go with a deleted message, so their links stop\nworking, unless a report holds them or deleted_message_files_days keeps them.\nexportUser includes a user's versions. 0 keeps none, as a new environment has it,\nso an edit replaces the content and a delete erases it everywhere. A change\napplies to edits and deletes made after it; kept versions stay until their own\ntime is up. They go sooner with their message's conversation, the history limit\nof your plan, or the erasure of their sender (deleteUser). A user token never\nreads them. Keeping versions needs the Pro plan or higher: a value above 0 on a\nlower plan answers 403 plan_upgrade_required, and a move below Pro sets it back to\n0 within the hour (versions kept before stay until their own time).\n"
+      },
+      "DeletedMessageFilesDays": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 30,
+        "description": "How many days a delete keeps the message's uploaded files (managed storage and\nyour own bucket), so a report can still show what was sent: 0, as a new\nenvironment has it, deletes them with the message. Kept files are signed only for\nyour server: through a report's copy of the message's versions (listReports,\nreport.created) and through listMessageVersions. Members get only the tombstone,\nthough a link a member got before the delete works until it expires\n(attachment_link_ttl_seconds). A report made while they are kept holds them for\nreport_retention_days, as for any reported message. A file with a view policy is\nkept no longer than view_policy_report_days, as a closed view's file, and not at\nall when that is 0. Cloudflare Images and Stream\nfiles are yours to delete: attachment.released carries this window's end in\nheld_until, and attachment.held tells you a later end when a report made in the\nwindow holds them longer, or that they can go sooner. Kept files count toward\nyour plan's storage. At most message_versions_days, since a file is reached\nthrough the version that names it: a higher value answers 400 invalid_request,\nand lowering message_versions_days below it lowers it to match. Kept files go\nsooner with their message's conversation, the history limit of your plan, or the\nerasure of their sender, unless a report holds them. Needs the Pro plan or\nhigher: a value above 0 on a lower plan answers 403 plan_upgrade_required, and a\nmove below Pro sets it back to 0 within the hour (files kept before stay until\ntheir own time).\n"
       },
       "UpdateEnvironmentRequest": {
         "type": "object",
@@ -10304,6 +10860,9 @@
           "message_versions_days": {
             "$ref": "#/components/schemas/MessageVersionsDays"
           },
+          "deleted_message_files_days": {
+            "$ref": "#/components/schemas/DeletedMessageFilesDays"
+          },
           "send_limit_per_minute": {
             "$ref": "#/components/schemas/SendLimitPerMinute"
           },
@@ -10336,6 +10895,7 @@
             "view_policy_report_days": 7,
             "media_files_require_owner": true,
             "message_versions_days": 30,
+            "deleted_message_files_days": 14,
             "send_limit_per_minute": 30,
             "send_limit_per_day": 2000,
             "presence_enabled": true,
@@ -10491,6 +11051,10 @@
           },
           "metadata": {
             "$ref": "#/components/schemas/Metadata"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UserKind",
+            "description": "Left out, a new user is a person and an existing one keeps its kind."
           }
         },
         "examples": [
@@ -10500,6 +11064,11 @@
             "metadata": {
               "plan": "plus"
             }
+          },
+          {
+            "name": "Support bot",
+            "image_url": "https://cdn.example.com/u/support-bot.png",
+            "kind": "agent"
           }
         ]
       },
@@ -10507,6 +11076,7 @@
         "type": "object",
         "required": [
           "id",
+          "kind",
           "name",
           "image_url",
           "metadata",
@@ -10518,6 +11088,9 @@
         "properties": {
           "id": {
             "$ref": "#/components/schemas/UserId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UserKind"
           },
           "name": {
             "type": [
@@ -10554,6 +11127,14 @@
             "description": "When the user's client last opened or closed a realtime connection, to the\nminute: a reconnect less than a minute after the time shown leaves it as it is.\nNull for a user who never connected.\n"
           }
         }
+      },
+      "UserKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "agent"
+        ],
+        "description": "`user` for a person, `agent` for an AI agent that replies in conversations.\nOnly a secret key acts as an agent: it gets no user token or socket.\nNew values may be added.\n"
       },
       "UserFlags": {
         "type": "object",
@@ -10596,8 +11177,65 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 10000
+          },
+          "replies": {
+            "$ref": "#/components/schemas/AgentReplyStats",
+            "description": "An agent's streamed replies; absent for a person."
           }
         }
+      },
+      "AgentReplyStats": {
+        "type": "object",
+        "required": [
+          "streaming",
+          "this_month",
+          "stopped",
+          "interrupted",
+          "last_reply_at"
+        ],
+        "description": "An agent's streamed replies. The month is the calendar month in UTC;\nits counts take every reply started in it, deleted ones included, up to 10,000:\na count of 10,000 means 10,000 or more. Nothing of what the replies say is read.\n",
+        "properties": {
+          "streaming": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Its replies streaming now (listReplies lists them)."
+          },
+          "this_month": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Its replies started this month."
+          },
+          "stopped": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Of those, how many ended `stopped` (MessageStream.finish_reason)."
+          },
+          "interrupted": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Of those, how many ended `interrupted`."
+          },
+          "last_reply_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When its newest reply started, of any month; null when it never replied."
+          }
+        },
+        "examples": [
+          {
+            "streaming": 2,
+            "this_month": 1912,
+            "stopped": 41,
+            "interrupted": 3,
+            "last_reply_at": "2026-12-16T18:04:11Z"
+          }
+        ]
       },
       "UserPage": {
         "type": "object",
@@ -11449,6 +12087,366 @@
           }
         ]
       },
+      "StartReplyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sender_id",
+          "client_message_id"
+        ],
+        "properties": {
+          "sender_id": {
+            "$ref": "#/components/schemas/UserId",
+            "description": "The agent the reply is from, a member with kind agent (422 not_an_agent otherwise)."
+          },
+          "client_message_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "parent_message_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64,
+            "description": "The id of the message the reply answers: a message of this conversation that\nthe agent can see. Otherwise the start fails with invalid_parent_message.\n"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        },
+        "examples": [
+          {
+            "sender_id": "concierge",
+            "client_message_id": "r-7f3a",
+            "parent_message_id": "msg_01JDQ3ZK8M6Y2V0R1X9T4N7B5C",
+            "metadata": {
+              "model": "travel-agent-v2"
+            }
+          }
+        ]
+      },
+      "AppendReplyPartRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "offset",
+          "text"
+        ],
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000,
+            "description": "The Unicode code points of the reply sent before this part."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          }
+        },
+        "examples": [
+          {
+            "offset": 0,
+            "text": "Here are three flights "
+          }
+        ]
+      },
+      "ReplyLength": {
+        "type": "object",
+        "required": [
+          "reply_id",
+          "length"
+        ],
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "pattern": "^rpl_"
+          },
+          "length": {
+            "type": "integer",
+            "description": "The Unicode code points the reply holds; the next part's offset."
+          }
+        },
+        "examples": [
+          {
+            "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ41C6V3M8X2P7R5T9K4N1B",
+            "length": 23
+          }
+        ]
+      },
+      "ReplyStatusRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/AgentState",
+            "description": "What the agent is doing. `tool` needs a label; the others take none."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "What the tool does, for people, such as \"Searching flights\"."
+          }
+        },
+        "examples": [
+          {
+            "state": "tool",
+            "label": "Searching flights"
+          }
+        ]
+      },
+      "ReplyStatus": {
+        "type": "object",
+        "required": [
+          "reply_id",
+          "state",
+          "label"
+        ],
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "pattern": "^rpl_"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AgentState"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AgentState": {
+        "type": "string",
+        "enum": [
+          "thinking",
+          "tool",
+          "writing",
+          "error"
+        ],
+        "description": "What an agent is doing while its reply streams. New values may be added."
+      },
+      "AgentStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "label"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/AgentState"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tool's label for `tool`, else null."
+          }
+        }
+      },
+      "ReplyAnswer": {
+        "type": "object",
+        "required": [
+          "reply_id",
+          "message"
+        ],
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "pattern": "^rpl_"
+          },
+          "message": {
+            "$ref": "#/components/schemas/Message"
+          }
+        }
+      },
+      "Reply": {
+        "type": "object",
+        "required": [
+          "reply_id",
+          "state"
+        ],
+        "description": "A reply as it is now. While `state` is streaming it has `conversation_id`,\n`message_id`, `text`, `length` and `status`; once `state` is done, `message`, the\nstored message (deleted if it ended empty or rejected).\n",
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "pattern": "^rpl_"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "streaming",
+              "done"
+            ]
+          },
+          "conversation_id": {
+            "type": "string",
+            "pattern": "^cnv_"
+          },
+          "message_id": {
+            "type": "string",
+            "pattern": "^msg_"
+          },
+          "text": {
+            "type": "string",
+            "description": "The text so far."
+          },
+          "length": {
+            "type": "integer",
+            "description": "The text's length in Unicode code points."
+          },
+          "status": {
+            "description": "The agent's last status, or null.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentStatus"
+              }
+            ]
+          },
+          "message": {
+            "$ref": "#/components/schemas/Message"
+          }
+        },
+        "examples": [
+          {
+            "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ41C6V3M8X2P7R5T9K4N1B",
+            "state": "streaming",
+            "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
+            "message_id": "msg_01JDQ41C6V3M8X2P7R5T9K4N1B",
+            "text": "Here are three flights ",
+            "length": 23,
+            "status": {
+              "state": "tool",
+              "label": "Searching flights"
+            }
+          }
+        ]
+      },
+      "StreamingReplyList": {
+        "type": "object",
+        "required": [
+          "data",
+          "streaming"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamingReply"
+            }
+          },
+          "streaming": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Every reply streaming now that the filter keeps, those past `limit` too."
+          }
+        }
+      },
+      "StreamingReply": {
+        "type": "object",
+        "required": [
+          "reply_id",
+          "conversation_id",
+          "message_id",
+          "sender_id",
+          "started_at",
+          "status"
+        ],
+        "description": "A reply streaming now, without its text.",
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "pattern": "^rpl_"
+          },
+          "conversation_id": {
+            "type": "string",
+            "pattern": "^cnv_"
+          },
+          "message_id": {
+            "type": "string",
+            "pattern": "^msg_"
+          },
+          "sender_id": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "description": "The agent's last status, or null when it set none, or when its process did not\nanswer in time.\n",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentStatus"
+              }
+            ]
+          }
+        },
+        "examples": [
+          {
+            "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ41C6V3M8X2P7R5T9K4N1B",
+            "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
+            "message_id": "msg_01JDQ41C6V3M8X2P7R5T9K4N1B",
+            "sender_id": "concierge",
+            "started_at": "2026-12-16T18:04:11Z",
+            "status": {
+              "state": "tool",
+              "label": "Searching flights"
+            }
+          }
+        ]
+      },
+      "MessageStream": {
+        "type": "object",
+        "required": [
+          "state",
+          "finish_reason"
+        ],
+        "description": "An AI reply's stream. Absent on a message that is not a streamed reply.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "streaming",
+              "done"
+            ],
+            "description": "streaming while the agent writes it; done once it ended. New values may be added."
+          },
+          "finish_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "done",
+              "stopped",
+              "interrupted",
+              "rejected",
+              null
+            ],
+            "description": "How it ended, null while it streams: `done` (finishReply), `stopped` (stopReply,\na member's `stop_reply`, the agent taken out, or the conversation closed),\n`interrupted` (no call for 30 seconds, or its server went away) or `rejected`\n(the pre-send hook rejected it). New values may be added.\n"
+          }
+        }
+      },
       "SendMessageRequest": {
         "type": "object",
         "required": [
@@ -11467,6 +12465,10 @@
             ],
             "description": "`system` sends a system message, such as \"Alice joined\" or \"Your order shipped\",\nwhich apps show apart from what members write (secret key only; a user token\ngets 403 forbidden). It needs text, may carry metadata, and takes no\nattachments, reply or mentions (invalid_request otherwise). The pre-send hook\nis not asked, since your own backend wrote it. Without `sender_id` it has no\nsender (`sender_id` null), reaches every member and counts as unread for each;\nwith one, it is sent as that member, like any of their messages. Leave `type`\nout for an ordinary message.\n"
           },
+          "custom_type": {
+            "$ref": "#/components/schemas/CustomType",
+            "description": "Marks what kind of message this is in your app, such as `flight_options`, so\nyour clients know how to show it. A message with one may leave out text and\nattachments when its `metadata` is not empty: the metadata is then its content,\nand its `type` is `custom`. Set at send and never changed by an edit. Apps\nstill in use at older versions show such a message as empty, so send a short\nfallback `text` while they are around.\n"
+          },
           "sender_id": {
             "$ref": "#/components/schemas/UserId",
             "description": "Required with a secret key, except for a system message, where it is optional;\nignored with a user token.\n"
@@ -11477,7 +12479,7 @@
               "null"
             ],
             "maxLength": 4000,
-            "description": "Up to 4,000 characters. A message needs text, attachments or both; a send with\nneither, or with empty text, fails with invalid_request.\n"
+            "description": "Up to 4,000 characters. A message needs text, attachments or both, unless it\nhas a `custom_type` and metadata; a send with none of these, or with empty\ntext, fails with invalid_request.\n"
           },
           "attachments": {
             "type": "array",
@@ -11598,6 +12600,21 @@
             "text": "Alice viewed your profile.",
             "silent": true,
             "skip_push": true
+          },
+          {
+            "client_message_id": "c-5f30",
+            "sender_id": "travel-agent",
+            "custom_type": "flight_options",
+            "metadata": {
+              "flights": [
+                {
+                  "from": "LHR",
+                  "to": "JFK",
+                  "departs_at": "2026-12-20T09:15:00Z",
+                  "price": "£412"
+                }
+              ]
+            }
           }
         ]
       },
@@ -11680,6 +12697,15 @@
                 }
               }
             ]
+          },
+          {
+            "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
+            "client_message_id": "c-5f31",
+            "custom_type": "location",
+            "metadata": {
+              "lat": 51.5072,
+              "lng": -0.1276
+            }
           },
           {
             "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
@@ -11772,6 +12798,44 @@
           {
             "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
             "state": "start"
+          }
+        ]
+      },
+      "SocketReplySync": {
+        "description": "The `d` of a chat.v1 `reply_sync` frame, which a member sends when it missed part of\nan agent's streaming reply: after a gap in its `message.delta` offsets, or when it\nreconnects or resumes while it shows a streaming message. The reply's `d` is the\nreply as it is now: its text so far while it streams, its stored message once it\nended.\n",
+        "type": "object",
+        "required": [
+          "reply_id"
+        ],
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "pattern": "^rpl_",
+            "maxLength": 64
+          }
+        },
+        "examples": [
+          {
+            "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ3ZK8M6Y2V0R1X9T4N7B5C"
+          }
+        ]
+      },
+      "SocketStopReply": {
+        "description": "The `d` of a chat.v1 `stop_reply` frame: a member stops an agent's streaming reply.\nIt ends with the text so far, as stopped, and the agent's server gets the\n`message.stream_stopped` webhook so it stops the model. The reply's `d` is the\nreply as it ended.\n",
+        "type": "object",
+        "required": [
+          "reply_id"
+        ],
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "pattern": "^rpl_",
+            "maxLength": 64
+          }
+        },
+        "examples": [
+          {
+            "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ3ZK8M6Y2V0R1X9T4N7B5C"
           }
         ]
       },
@@ -12584,9 +13648,21 @@
             "enum": [
               "text",
               "attachment",
-              "system"
+              "system",
+              "custom"
             ],
-            "description": "attachment when the message has attachments, with or without text."
+            "description": "attachment when the message has attachments, with or without text; custom when\nit has a `custom_type` and only metadata, so its text is null. New types are\nadded over time: show a message of a type you do not know by its text, or skip\nit when it has none.\n"
+          },
+          "custom_type": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind your app gave the message at send, such as `flight_options`, or null\nwhen it has none. Absent from copies made before custom types existed (older\nreport copies and webhook deliveries): read that as null.\n"
           },
           "text": {
             "type": [
@@ -12688,6 +13764,10 @@
               }
             ],
             "description": "The preview of the first https link in the text, or null. It arrives after the\nsend when PingSpan had not fetched the page yet: the message then reaches the\nmembers' devices again as `message.updated`, with the next `version` and this\nset. Null when the text has no https link, the page gave nothing to show, the\nsend set skip_link_preview, the environment has link_previews off, or the\npreview was removed (removeLinkPreview).\n"
+          },
+          "stream": {
+            "$ref": "#/components/schemas/MessageStream",
+            "description": "Present on an AI reply (startReply): streaming while its agent writes it, its\ntext arriving as `message.delta` socket frames, then done with how it ended.\nAbsent on every other message.\n"
           }
         }
       },
@@ -12737,8 +13817,20 @@
             "enum": [
               "text",
               "attachment",
-              "system"
+              "system",
+              "custom"
             ]
+          },
+          "custom_type": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The parent's `custom_type`, so a quote of a custom message can name what it was; absent from older copies."
           },
           "text": {
             "type": [
@@ -13558,7 +14650,7 @@
           },
           "outcome": {
             "type": "string",
-            "description": "`sending`: the push was recorded before it went out and no answer is recorded\nyet. Its answer updates this same entry, so read the entry again for it. One\nthat stays `sending` may have reached the device, or may never have gone out\nif the server stopped while its job ran; it is not sent again. Its answer:\n`sent`: the provider took the push. `retrying`: the provider could not take\nit yet and it is tried again. `dropped`: it still could not after the last\nretry, a retry came after the message was too old to push (`reason` `late`),\nor, for a test push, which is never retried, it could not the first time.\n`rejected`: the provider refused it, as `reason` says.\n`invalid_token`: the provider no longer knows the token, and the device was\nremoved. `skipped`: no push, for `reason` (`left`, `deactivated`, `muted`,\n`not_mentioned` when the member hears only of mentions and the message does\nnot mention them, `notify_off` when the member's level is `none`,\n`requests_off` when the user turned off pushes of message requests, `paused`\nwhen the user paused their pushes, `declined` when the member declined the\nmessage request,\n`blocked`, `hidden_message`, `shown` when the device showed the message in\nthe foreground, `late` when the message was too old to push, `gone` when a\nretry found the device, its member, the message or its conversation removed\nsince the try before). New values may be added.\n",
+            "description": "`sending`: the push was recorded before it went out and no answer is recorded\nyet. Its answer updates this same entry, so read the entry again for it. One\nthat stays `sending` may have reached the device, or may never have gone out\nif the server stopped while its job ran; it is not sent again. Its answer:\n`sent`: the provider took the push. `retrying`: the provider could not take\nit yet and it is tried again. `dropped`: it still could not after the last\nretry, a retry came after the message was too old to push (`reason` `late`),\nor, for a test push, which is never retried, it could not the first time.\n`rejected`: the provider refused it, as `reason` says.\n`invalid_token`: the provider no longer knows the token, and the device was\nremoved. `skipped`: no push, for `reason` (`left`, `deactivated`, `agent`\nwhen the user is an agent, `muted`,\n`not_mentioned` when the member hears only of mentions and the message does\nnot mention them, `notify_off` when the member's level is `none`,\n`requests_off` when the user turned off pushes of message requests, `paused`\nwhen the user paused their pushes, `declined` when the member declined the\nmessage request,\n`blocked`, `hidden_message`, `shown` when the device showed the message in\nthe foreground, `late` when the message was too old to push, `gone` when a\nretry found the device, its member, the message or its conversation removed\nsince the try before). New values may be added.\n",
             "enum": [
               "sending",
               "sent",
@@ -14079,10 +15171,12 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 4000
+            "maxLength": 20000,
+            "description": "The new text: at most 4,000 characters for a person's message (400\ninvalid_request otherwise), 20,000 for an agent's. A custom message (`type`\ncustom) may take text too; its `type` and `custom_type` stay as sent.\n"
           },
           "metadata": {
-            "$ref": "#/components/schemas/Metadata"
+            "$ref": "#/components/schemas/Metadata",
+            "description": "Replaces the message's metadata. A message with no text and no attachments\nkeeps its content there, so an edit that would leave it empty (`{}`) fails\nwith invalid_request.\n"
           }
         },
         "examples": [
@@ -14347,7 +15441,7 @@
             "description": "The `att_` ids the sample's attachments had in the hook's request, in the order\nthe test sent them, so the decision's `attachment_labels` can be matched to them.\n"
           },
           "decision": {
-            "$ref": "#/components/schemas/BeforeSendDecision"
+            "$ref": "#/components/schemas/BeforeSendTestDecision"
           },
           "error": {
             "type": "string",
@@ -14457,15 +15551,28 @@
                     "type": "string",
                     "enum": [
                       "text",
-                      "attachment"
-                    ]
+                      "attachment",
+                      "custom"
+                    ],
+                    "description": "custom when the message has a `custom_type` and only metadata."
+                  },
+                  "custom_type": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/CustomType"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The message's `custom_type`, or null. A rewrite cannot change it."
                   },
                   "text": {
                     "type": [
                       "string",
                       "null"
                     ],
-                    "description": "null when the message has attachments only."
+                    "description": "null when the message has attachments only, or is a custom message with only metadata."
                   },
                   "attachments": {
                     "type": "array",
@@ -14549,6 +15656,69 @@
           }
         ]
       },
+      "BeforeSendTestDecision": {
+        "description": "The decision a hook test got, as BeforeSendDecision describes. The test's sample is\na person's message, so a rewrite holds at most 4,000 characters.\n",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AllowDecision"
+          },
+          {
+            "$ref": "#/components/schemas/RejectDecision"
+          },
+          {
+            "$ref": "#/components/schemas/TestedRewriteDecision"
+          },
+          {
+            "$ref": "#/components/schemas/ShadowDecision"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "action",
+          "mapping": {
+            "allow": "#/components/schemas/AllowDecision",
+            "reject": "#/components/schemas/RejectDecision",
+            "rewrite": "#/components/schemas/TestedRewriteDecision",
+            "shadow": "#/components/schemas/ShadowDecision"
+          }
+        },
+        "examples": [
+          {
+            "action": "allow"
+          },
+          {
+            "action": "rewrite",
+            "text": "See you at 8?"
+          }
+        ]
+      },
+      "TestedRewriteDecision": {
+        "type": "object",
+        "required": [
+          "action",
+          "text"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "rewrite"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "The text the hook would store instead of the sample's."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata",
+            "description": "Replaces the message's metadata."
+          },
+          "attachment_labels": {
+            "$ref": "#/components/schemas/AttachmentLabelsByAttachment"
+          }
+        }
+      },
       "AllowDecision": {
         "type": "object",
         "required": [
@@ -14601,8 +15771,8 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 4000,
-            "description": "The text to store instead of the sender's."
+            "maxLength": 20000,
+            "description": "The text to store instead of the sender's: at most 4,000 characters for a\nperson's message, 20,000 for an agent's. A longer rewrite is not a decision, so\nthe hook's fail mode applies.\n"
           },
           "metadata": {
             "$ref": "#/components/schemas/Metadata",
@@ -14972,8 +16142,10 @@
           "push_provider.failing",
           "storage.failing",
           "attachment.released",
+          "attachment.held",
           "attachment.opened",
-          "attachment.closed"
+          "attachment.closed",
+          "message.stream_stopped"
         ]
       },
       "DeviceId": {
@@ -16610,6 +17782,10 @@
               },
               "is_reply": {
                 "type": "boolean"
+              },
+              "custom_type": {
+                "type": "string",
+                "description": "The message's `custom_type`, such as `flight_options`; empty when it has none. A template can branch on it to word a custom message's push."
               },
               "parent": {
                 "type": "object",
@@ -18391,6 +19567,101 @@
           }
         ]
       },
+      "AttachmentHeldEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "created_at",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "attachment.held"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "conversation_id",
+              "message_id",
+              "attachments"
+            ],
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^cnv_"
+              },
+              "message_id": {
+                "type": "string",
+                "pattern": "^msg_"
+              },
+              "attachments": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "storage",
+                    "key",
+                    "held_until"
+                  ],
+                  "properties": {
+                    "storage": {
+                      "type": "string",
+                      "enum": [
+                        "cloudflare_images",
+                        "cloudflare_stream"
+                      ],
+                      "description": "Where the file is. New values may be added."
+                    },
+                    "key": {
+                      "type": "string",
+                      "description": "The file's id in the service, as the send gave it."
+                    },
+                    "held_until": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "Until when to keep the file now; null when nothing holds it any longer,\nso it can be deleted.\n"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "examples": [
+          {
+            "id": "evt_01KBRZ6Y7A3M5Q9V2C8D4E6F0V",
+            "type": "attachment.held",
+            "created_at": "2026-12-16T14:02:26Z",
+            "data": {
+              "conversation_id": "cnv_01KBRZ5X2B4N6R8T0V2W4Y6Z8H",
+              "message_id": "msg_01KBRZ6Y7A3M5Q9V2C8D4E6F0G",
+              "attachments": [
+                {
+                  "storage": "cloudflare_stream",
+                  "key": "0123456789abcdef0123456789abcdef",
+                  "held_until": "2027-06-14T14:02:26Z"
+                }
+              ]
+            }
+          }
+        ]
+      },
       "AttachmentOpenedEvent": {
         "type": "object",
         "required": [
@@ -18471,6 +19742,94 @@
               "opens": 1,
               "opened_at": "2026-12-13T14:02:26Z",
               "window_ends_at": "2026-12-13T14:02:36Z"
+            }
+          }
+        ]
+      },
+      "MessageStreamStoppedEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "created_at",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "message.stream_stopped"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "reply_id",
+              "message",
+              "stopped_by"
+            ],
+            "properties": {
+              "reply_id": {
+                "type": "string",
+                "pattern": "^rpl_"
+              },
+              "message": {
+                "$ref": "#/components/schemas/Message"
+              },
+              "stopped_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The member who stopped it, or null for your server or the agent's removal."
+              }
+            }
+          }
+        },
+        "examples": [
+          {
+            "id": "evt_01KBRZ6Y7A3M5Q9V2C8D4E6F2C",
+            "type": "message.stream_stopped",
+            "created_at": "2026-12-16T09:12:41Z",
+            "data": {
+              "reply_id": "rpl_01KBRZ5X2B4N6R8T0V2W4Y6Z8H01KBRZ6Y7A3M5Q9V2C8D4E6F2D",
+              "message": {
+                "id": "msg_01KBRZ6Y7A3M5Q9V2C8D4E6F2D",
+                "conversation_id": "cnv_01KBRZ5X2B4N6R8T0V2W4Y6Z8H",
+                "seq": 418,
+                "version": 1004,
+                "client_message_id": "r-7f3a",
+                "sender_id": "concierge",
+                "type": "text",
+                "text": "Here are three flights to Lisbon on Saturday",
+                "attachments": [],
+                "parent_message_id": null,
+                "parent": null,
+                "metadata": {},
+                "mentioned_user_ids": [],
+                "mention_all": false,
+                "silent": false,
+                "moderation": "allowed",
+                "moderation_skipped": false,
+                "created_at": "2026-12-16T09:12:30Z",
+                "edited_at": "2026-12-16T09:12:41Z",
+                "deleted_at": null,
+                "reactions": [],
+                "link_preview": null,
+                "stream": {
+                  "state": "done",
+                  "finish_reason": "stopped"
+                }
+              },
+              "stopped_by": "user_alice"
             }
           }
         ]
@@ -18929,6 +20288,14 @@
       "cause": "The environment turned presence off (updateEnvironment with presence_enabled false), so a socket's presence_sub is refused.",
       "fix": "Turn presence on with updateEnvironment, or stop asking for presence; once it is on, send presence_sub again."
     },
+    "user_exists": {
+      "statuses": [
+        412
+      ],
+      "retryable": false,
+      "cause": "upsertUser was sent with If-None-Match `*`, which creates the user only when no user has the id, and a user already has it.",
+      "fix": "Pick another id, or read the user with getUser and send upsertUser without the header to change it."
+    },
     "user_being_deleted": {
       "statuses": [
         409
@@ -19008,6 +20375,15 @@
       "retryable": false,
       "cause": "The user is deactivated (setUserFlags), so it gets no token or socket and cannot send or act. A server send naming it as sender is refused too.",
       "fix": "Your server can reactivate the user with setUserFlags and deactivated false; their unexpired tokens then work again, or mint a new one."
+    },
+    "agent_user": {
+      "statuses": [
+        403,
+        422
+      ],
+      "retryable": false,
+      "cause": "The user is an agent (kind agent), which only a secret key acts as. createToken mints no token for it (422), and a user token minted while it was a person is refused (403); its sockets close with 4003 agent_user.",
+      "fix": "Act as the agent from your server with a secret key, naming it as the sender. To let it sign in as a person again, set kind user with upsertUser."
     },
     "environment_deleted": {
       "statuses": [
@@ -19585,6 +20961,62 @@
       "retryable": true,
       "cause": "Too many sends to this conversation were waiting, so this one could not finish by its deadline; or other edits kept changing the message while an edit was checked. Nothing was stored.",
       "fix": "Retry with backoff; retry a send with the same client_message_id, so it is stored once."
+    },
+    "not_an_agent": {
+      "statuses": [
+        422
+      ],
+      "retryable": false,
+      "cause": "startReply named a sender_id that is not an agent; only a user with kind agent streams a reply.",
+      "fix": "Create the agent with upsertUser and kind agent, add it to the conversation, and name it as sender_id."
+    },
+    "too_many_streams": {
+      "statuses": [
+        429
+      ],
+      "retryable": true,
+      "cause": "The environment already has its fair-use number of AI replies streaming at once, the same on every plan.",
+      "fix": "Wait the Retry-After header, then start again; finish replies as soon as their model ends. Contact support to raise it for an environment that needs more."
+    },
+    "offset_gap": {
+      "statuses": [
+        409
+      ],
+      "retryable": false,
+      "cause": "appendReplyPart sent a part whose offset is past the text the reply holds, so a part before it was lost; the message names the length held.",
+      "fix": "Resend the text from the length the reply holds (the error's message, or getReply's length)."
+    },
+    "reply_too_long": {
+      "statuses": [
+        413
+      ],
+      "retryable": false,
+      "cause": "The part would take the reply past 20,000 characters.",
+      "fix": "Finish the reply and send the rest as a new reply."
+    },
+    "reply_ended": {
+      "statuses": [
+        409
+      ],
+      "retryable": false,
+      "cause": "The reply has ended (finished, stopped, interrupted or rejected), so it takes no more parts, status or ending.",
+      "fix": "Read the stored message with getReply; stop the model when your server gets message.stream_stopped."
+    },
+    "client_message_id_in_use": {
+      "statuses": [
+        409
+      ],
+      "retryable": false,
+      "cause": "startReply named a client_message_id the agent already used for a message of this conversation that is not a reply.",
+      "fix": "Start the reply with a new client_message_id."
+    },
+    "reply_streaming": {
+      "statuses": [
+        409
+      ],
+      "retryable": true,
+      "cause": "The message is an AI reply still streaming, so it takes no edit yet.",
+      "fix": "Edit it once the reply has ended."
     }
   }
 }

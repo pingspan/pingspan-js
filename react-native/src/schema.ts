@@ -91,4 +91,29 @@ export const migrations: readonly (readonly string[])[] = [
     ) STRICT`,
     "CREATE INDEX inbox_by_activity ON inbox (activity, conversation_id)",
   ],
+  [
+    // Messages carry their custom type, and a reply's quote its parent's. A
+    // message, quote or inbox entry saved before has none, so null; json_insert leaves one
+    // that has the field. A queued send's quote gets it too, so the write queue is kept.
+    `UPDATE messages SET body = json_insert(body, '$.customType', json('null'))`,
+    `UPDATE messages SET body = json_insert(body, '$.parent.customType', json('null'))
+      WHERE json_type(body, '$.parent') = 'object'
+        AND coalesce(json_extract(body, '$.parent.unavailable'), 0) = 0`,
+    `UPDATE writes SET body = json_insert(body, '$.parent.customType', json('null'))
+      WHERE json_type(body, '$.parent') = 'object'
+        AND coalesce(json_extract(body, '$.parent.unavailable'), 0) = 0`,
+    `UPDATE inbox SET body = json_insert(body, '$.conversation.lastMessage.customType', json('null'))
+      WHERE json_type(body, '$.conversation.lastMessage') = 'object'`,
+    `UPDATE inbox
+        SET body = json_insert(body, '$.conversation.lastMessage.parent.customType', json('null'))
+      WHERE json_type(body, '$.conversation.lastMessage.parent') = 'object'
+        AND coalesce(json_extract(body, '$.conversation.lastMessage.parent.unavailable'), 0) = 0`,
+  ],
+  [
+    // Messages carry an AI reply's stream. A message or inbox entry saved before
+    // is no reply, so null; json_insert leaves one that has the field.
+    `UPDATE messages SET body = json_insert(body, '$.stream', json('null'))`,
+    `UPDATE inbox SET body = json_insert(body, '$.conversation.lastMessage.stream', json('null'))
+      WHERE json_type(body, '$.conversation.lastMessage') = 'object'`,
+  ],
 ];

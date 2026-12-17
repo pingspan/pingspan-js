@@ -18,7 +18,12 @@ const stored = (seq: number, extra: object = {}) =>
   ({ ...msg(seq), metadata: {}, editedAt: null, linkPreview: null, ...extra }) as Msg;
 
 /** One of your edits still queued, as `edit.pending` gives it. */
-const pendingEdit = (writeId: string, message: unknown, edit: object, at = "2026-12-14T00:00:00.000Z") => ({
+const pendingEdit = (
+  writeId: string,
+  message: unknown,
+  edit: object,
+  at = "2026-12-14T00:00:00.000Z",
+) => ({
   writeId,
   conversationId: "c",
   message,
@@ -27,7 +32,12 @@ const pendingEdit = (writeId: string, message: unknown, edit: object, at = "2026
   createdAt: at,
 });
 
-type Shown = Msg & { metadata: unknown; editedAt: string | null; linkPreview: unknown };
+type Shown = Msg & {
+  metadata: unknown;
+  editedAt: string | null;
+  linkPreview: unknown;
+  parent?: { text: string; editedAt: string | null } | null;
+};
 const shownAt = (state: ConversationState, key: string) => {
   const row = state.get().messages.find((r) => r.key === key);
   return (row?.kind === "stored" ? row.message : row?.local) as Shown | undefined;
@@ -39,7 +49,10 @@ test("queued edits show at once in queue order, until the server's copy", async 
   const state = open(h);
   await state.start();
   h.emit("edit.pending", pendingEdit("e1", "m1", { text: "first" }));
-  h.emit("edit.pending", pendingEdit("e2", "m1", { metadata: { b: 2 } }, "2026-12-14T00:00:01.000Z"));
+  h.emit(
+    "edit.pending",
+    pendingEdit("e2", "m1", { metadata: { b: 2 } }, "2026-12-14T00:00:01.000Z"),
+  );
   await flush();
   const shown = shownAt(state, "m1");
   assert.equal(shown?.text, "first");
@@ -50,7 +63,13 @@ test("queued edits show at once in queue order, until the server's copy", async 
   await flush();
   assert.equal(shownAt(state, "m1"), shown);
 
-  const server = { ...held, version: 3, text: "first", metadata: { b: 2 }, editedAt: "2026-12-14T00:00:02Z" };
+  const server = {
+    ...held,
+    version: 3,
+    text: "first",
+    metadata: { b: 2 },
+    editedAt: "2026-12-14T00:00:02Z",
+  };
   h.emit("edit.sent", { writeId: "e1", message: server });
   h.emit("edit.sent", { writeId: "e2", message: server });
   await flush();
@@ -69,13 +88,25 @@ test("a refused edit shows the message as it was, and a queued delete wins over 
   assert.equal(shownAt(state, "m1"), held);
 
   h.emit("edit.pending", pendingEdit("e2", "m1", { text: "again" }));
-  h.emit("delete.pending", { writeId: "d1", conversationId: "c", message: "m1", status: "queued", createdAt: "2026-12-14T00:00:03.000Z" });
+  h.emit("delete.pending", {
+    writeId: "d1",
+    conversationId: "c",
+    message: "m1",
+    status: "queued",
+    createdAt: "2026-12-14T00:00:03.000Z",
+  });
   await flush();
   assert.equal(shownAt(state, "m1")?.text, null);
 });
 
 test("an edit keeps the link preview only while its link stays in the text", async () => {
-  const preview = { url: "https://a.example", title: "A", description: null, siteName: null, image: null };
+  const preview = {
+    url: "https://a.example",
+    title: "A",
+    description: null,
+    siteName: null,
+    image: null,
+  };
   const held = stored(1, { text: "see https://a.example", linkPreview: preview });
   const h = handle([held]);
   const state = open(h);
@@ -90,7 +121,10 @@ test("an edit keeps the link preview only while its link stays in the text", asy
   h.emit("edit.pending", pendingEdit("e3", "m1", { text: "see https://a.example." }));
   await flush();
   assert.equal(shownAt(state, "m1")?.linkPreview, preview);
-  h.emit("edit.pending", pendingEdit("e4", "m1", { text: "https://b.example and https://a.example" }));
+  h.emit(
+    "edit.pending",
+    pendingEdit("e4", "m1", { text: "https://b.example and https://a.example" }),
+  );
   await flush();
   assert.equal(shownAt(state, "m1")?.linkPreview, null);
   h.emit("edit.pending", pendingEdit("e5", "m1", { text: "see https://a.example.com" }));
@@ -102,7 +136,12 @@ test("an edit of a send on its way shows on the send, then on its message", asyn
   const h = handle([]);
   const state = open(h);
   await state.start();
-  h.emit("message.pending", { clientMessageId: "x", status: "sending", text: "typo", metadata: {} });
+  h.emit("message.pending", {
+    clientMessageId: "x",
+    status: "sending",
+    text: "typo",
+    metadata: {},
+  });
   h.emit("edit.pending", pendingEdit("e1", { clientMessageId: "x" }, { text: "fixed" }));
   await flush();
   assert.equal(shownAt(state, "x")?.text, "fixed");
@@ -116,16 +155,19 @@ test("a reply quotes the edits of its parent while they wait, and drops a refuse
   const h = handle([stored(1), replyToFirst(2)]);
   const state = open(h);
   await state.start();
-  const quote = () => (shownAt(state, "m2") as unknown as { parent: { text: string; editedAt: string } }).parent;
+  const quote = () => shownAt(state, "m2")?.parent;
   h.emit("edit.pending", pendingEdit("e1", "m1", { text: "edited" }));
-  h.emit("edit.pending", pendingEdit("e2", "m1", { metadata: { b: 2 } }, "2026-12-14T00:00:01.000Z"));
+  h.emit(
+    "edit.pending",
+    pendingEdit("e2", "m1", { metadata: { b: 2 } }, "2026-12-14T00:00:01.000Z"),
+  );
   await flush();
-  assert.equal(quote().text, "edited");
-  assert.equal(quote().editedAt, "2026-12-14T00:00:01.000Z");
+  assert.equal(quote()?.text, "edited");
+  assert.equal(quote()?.editedAt, "2026-12-14T00:00:01.000Z");
   // The earlier text edit refused: the quote shows the parent's text again.
   h.emit("edit.unsent", pendingEdit("e1", "m1", { text: "edited" }));
   await flush();
-  assert.equal(quote().text, "hello 1");
+  assert.equal(quote()?.text, "hello 1");
 });
 
 test("edits still queued at a restart show from the first read", async () => {
@@ -140,15 +182,26 @@ test("an edit made offline is pending at once, and stops when discarded", async 
   const handle = client.conversation("cnv_1");
   const pending: PendingEdit[] = [];
   const unsent: PendingEdit[] = [];
-  handle.on("edit.pending", (e) => pending.push(e));
+  const shown = new Promise<void>((resolve) =>
+    handle.on("edit.pending", (e) => {
+      pending.push(e);
+      resolve();
+    }),
+  );
   handle.on("edit.unsent", (e) => unsent.push(e));
   const edited = handle.edit("m1", { text: "hi" });
   edited.catch(() => undefined);
-  for (const start = Date.now(); pending.length === 0 && Date.now() - start < 2000; )
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  await shown;
   assert.deepEqual(
     { ...pending[0], writeId: undefined, createdAt: undefined },
-    { writeId: undefined, conversationId: "cnv_1", message: "m1", edit: { text: "hi" }, status: "queued", createdAt: undefined },
+    {
+      writeId: undefined,
+      conversationId: "cnv_1",
+      message: "m1",
+      edit: { text: "hi" },
+      status: "queued",
+      createdAt: undefined,
+    },
   );
   assert.deepEqual(await handle.pendingEdits(), pending);
   assert.equal(await handle.discard(pending[0]?.writeId ?? ""), true);

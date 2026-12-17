@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.10.0 (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **api:** send custom messages with their content in metadata
+
+### Features
+
+* **api:** add user kind for agent users
+* **api:** keep message versions on the Pro plan and up
+* **api:** list streaming replies and count an agent's replies
+* **api:** send custom messages with their content in metadata
+* **api:** start, stream, finish and stop agent replies over REST
+* **core:** keep a deleted message's files for reports
+* **core:** mark every conversation read in one request
+* **core:** report a deleted message from its kept versions
+* **core:** send attachment.held when a kept media file's end changes
+* **core:** store and render a message's custom type
+* **core:** sync and stop agent replies over the socket
+* **mcp:** read a message's earlier versions
+
+
+### Bug Fixes
+
+* **api:** create a user only when the id is free with If-None-Match
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @pingspan/sdk bumped to 0.10.0
+
 ## 0.9.0 (2026-12-15)
 
 

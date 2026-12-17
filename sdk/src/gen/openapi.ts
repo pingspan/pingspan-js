@@ -16,7 +16,8 @@ export interface paths {
         /**
          * Mint a short-lived user token (secret key only)
          * @description Changes nothing, so a retry is safe: it mints another token, and both work until
-         *     they expire.
+         *     they expire. A deactivated user gets none (403 `user_deactivated`), nor does an
+         *     agent user (422 `agent_user`), which only a secret key acts as.
          */
         post: operations["createToken"];
         delete?: never;
@@ -38,9 +39,10 @@ export interface paths {
          *     (deleteUser) is listed, deactivated, until the erasure is done.
          *
          *     `search` finds users whose id starts with it, or whose name starts with it in any
-         *     case. `status` keeps only the users with that status (UserStatus). Read the next
-         *     page with `next_cursor`, the one before with `previous_cursor`; a cursor keeps the
-         *     search and status it was read with, so pass the same ones. No total is returned:
+         *     case. `status` keeps only the users with that status (UserStatus), and `kind` only
+         *     people or only agents (UserKind). Read the next page with `next_cursor`, the one
+         *     before with `previous_cursor`; a cursor keeps the search, status and kind it was
+         *     read with, so pass the same ones. No total is returned:
          *     counting every user of a large environment on each page would be slow.
          */
         get: operations["listUsers"];
@@ -61,7 +63,18 @@ export interface paths {
         };
         /** Get a user with its flags (secret key only) */
         get: operations["getUser"];
-        /** Create or update a user (secret key only) */
+        /**
+         * Create or update a user (secret key only)
+         * @description Creates the user, or replaces its name, image and metadata. `kind` makes the user
+         *     an agent or a person again; left out, it keeps the kind. A `send_only`
+         *     key cannot set it (403 `forbidden`), as it cannot set flags. Turning a
+         *     person into an agent closes their open sockets with 4003 `agent_user` once it is
+         *     stored, their user tokens stop working and their devices get no pushes (reason
+         *     `agent`); when the sockets could not be closed
+         *     yet the answer is 503 `unavailable` with the change saved, so retry the same
+         *     request. With `If-None-Match: *` the call only creates: when a user already has
+         *     the id it changes nothing and answers 412 `user_exists`.
+         */
         put: operations["upsertUser"];
         post?: never;
         /**
@@ -147,7 +160,8 @@ export interface paths {
          * @description Counted when asked, each up to 10,000: a count of 10,000 means 10,000 or more.
          *     `messages_sent` counts the user's messages that are not deleted, in conversations
          *     that are not deleted, shadowed ones included; `conversations` counts the
-         *     conversations they are a member of that are not deleted. Nothing of what the
+         *     conversations they are a member of that are not deleted. An agent (kind agent)
+         *     also has `replies`, its streamed replies (AgentReplyStats). Nothing of what the
          *     messages say is read.
          */
         get: operations["getUserStats"];
@@ -174,6 +188,27 @@ export interface paths {
         get: operations["getUserUnreadCounts"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{user_id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark every conversation read for a user (secret key only)
+         * @description `markAllRead` for the user `user_id` names, such as after they cleared their
+         *     notifications in another of your surfaces, with the same effects as their own.
+         */
+        post: operations["markAllReadForUser"];
         delete?: never;
         options?: never;
         head?: never;
@@ -291,6 +326,41 @@ export interface paths {
         get: operations["getMyUnreadCounts"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark every conversation read (user token only)
+         * @description Marks every conversation the user's inbox shows read up to its latest message, in
+         *     one request however many there are: the conversations `getMyUnreadCounts` counts,
+         *     muted ones included, but not a message request the user has not accepted. Each
+         *     is read as `markRead` reads it up to its last message: both receipts move
+         *     forward, the unread and mention counts become 0, and a mark from `markUnread`
+         *     clears. The answer is the user's unread totals after it.
+         *
+         *     The request changes only the user's own member rows, so it returns at once. What
+         *     a read tells others is queued with it and told shortly after, in batches: as for a
+         *     read, every member gets `member.read` where the read receipt moved and the other
+         *     members `member.delivered` where the delivery receipt moved, and the user's devices get `inbox.updated` for each conversation and the
+         *     silent push that clears a conversation's notifications from a device that shows
+         *     one (see `markRead`). Each event carries the receipt as stored when it goes out,
+         *     so one that comes again or late never moves a receipt back. If those events
+         *     cannot go out, the reads stay: members read the receipts when they next load the
+         *     conversation, and the user's devices with `syncInbox`.
+         */
+        post: operations["markAllRead"];
         delete?: never;
         options?: never;
         head?: never;
@@ -979,6 +1049,219 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/conversations/{conversation_id}/replies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an agent's streamed reply (idempotent by client_message_id)
+         * @description Starts an AI reply from the agent `sender_id` (a user with kind agent) and stores
+         *     its message at once, empty and streaming, so every member sees it arrive as
+         *     `message.new` with `stream.state` streaming. Send its text with appendReplyPart,
+         *     say what the agent is doing with setReplyStatus, and end it with finishReply; a
+         *     member may stop it with stopReply first. Members get the text as `message.delta`
+         *     socket frames while it streams. A reply that gets no part, status or end for 30
+         *     seconds ends `interrupted` with the text it holds.
+         *
+         *     The finished reply is stored once, after the pre-send hook sees its whole text,
+         *     counts as one message, and is pushed as a send is; its parts are not counted and
+         *     not stored. A sender that is not an agent is refused with 422 not_an_agent. While
+         *     the environment already has its fair-use number of replies streaming at once, a
+         *     start is refused with 429 too_many_streams and Retry-After; retry once one ends.
+         *     A start is refused, as a send is, while the organization is at its monthly message
+         *     limit (429 usage_limit_reached) or the conversation takes no messages. A retry
+         *     with the same client_message_id returns the reply already started; one whose
+         *     client_message_id the agent already used for a message that is not a reply is
+         *     refused with 409 client_message_id_in_use.
+         */
+        post: operations["startReply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the replies streaming now, oldest first (secret key only)
+         * @description The environment's replies still streaming, the oldest first, or only those of the
+         *     agent `sender_id`: their ids, when each started and the agent's last status, never
+         *     their text. `streaming` counts every reply the filter keeps, past `limit` too;
+         *     the fair-use cap on replies streaming at once bounds it, so there is no next page.
+         *     A `sender_id` that names no user lists none.
+         */
+        get: operations["listReplies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replies/{reply_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * A reply as it is now
+         * @description While the reply streams: its text so far, its length in Unicode code points and
+         *     the agent's last status. Once it ended: `state` done and its stored message. A
+         *     device calls it after a gap in its `message.delta` offsets, or when it reconnects
+         *     or resumes while it shows a streaming message, then applies later deltas from
+         *     `length`. A user token reads only a reply its user is a member who sees; anyone
+         *     else gets 404 not_found, as does a key of another environment.
+         */
+        get: operations["getReply"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replies/{reply_id}/parts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Append text to a streaming reply
+         * @description Adds `text` at `offset`, the number of Unicode code points (not UTF-16 units or
+         *     bytes) already sent, and answers the length the reply holds after it. A part that
+         *     starts behind that length is trimmed to what is new, so a retry never repeats text;
+         *     one that starts past it is refused with 409 offset_gap: resend from the length the
+         *     error names, or read it with getReply. A reply holds at most 20,000 characters (413
+         *     reply_too_long). After the reply ended, parts are refused with 409 reply_ended.
+         *     Parts count toward the secret key's rate limit, but not as API calls for fair use:
+         *     the reply counts as its start and finish. A part that succeeded is not in the
+         *     request log either; a refused one is.
+         */
+        post: operations["appendReplyPart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replies/{reply_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say what the agent is doing while its reply streams
+         * @description Sends an `agent_status` socket frame to the members at once: `thinking`, `tool`
+         *     with a `label` such as "Searching flights", `writing` or `error`. Nothing is
+         *     stored; a device that connects later gets the last status. The status clears when
+         *     the reply ends. As a part, it counts toward the secret key's rate limit, but not as
+         *     an API call for fair use, and one that succeeded is not in the request log.
+         */
+        post: operations["setReplyStatus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replies/{reply_id}/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish a reply and store its text once
+         * @description Ends the reply: the pre-send hook sees its whole text, then the text is stored with
+         *     `stream.state` done and `finish_reason` done, counted as one message, sent to the
+         *     members as `message.updated` and to your webhook endpoints as `message.updated`,
+         *     and pushed as a send is. The members already saw the text stream, so a hook's
+         *     `rewrite` replaces it and a `reject` deletes the message (`finish_reason`
+         *     rejected). A reply that holds no text is deleted. A hook that fails closed answers
+         *     503 moderation_unavailable and the reply keeps streaming, so retry.
+         *
+         *     Send an Idempotency-Key: a retry with it after the reply ended answers what the
+         *     first call answered. Without one, a finish of an ended reply answers 409
+         *     reply_ended.
+         */
+        post: operations["finishReply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replies/{reply_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a streaming reply with the text so far
+         * @description Ends the reply as `stopped` with the text it holds, stored as finishReply stores
+         *     it, and sends your webhook endpoints `message.stream_stopped`, so your agent's
+         *     server stops the model; later parts answer 409 reply_ended. A member stops it from
+         *     a device with this call or the socket's `stop_reply` frame; a user token stops only
+         *     a reply its user is a member who sees, and anyone else gets 404 not_found.
+         *     Taking the agent out of the conversation stops its reply the same way.
+         *
+         *     Send an Idempotency-Key: a retry with it after the reply ended answers what the
+         *     first call answered.
+         */
+        post: operations["stopReply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/conversations/{conversation_id}/messages": {
         parameters: {
             query?: never;
@@ -1365,8 +1648,10 @@ export interface paths {
          * Report another member of a conversation
          * @description Reports `reported_user_id`, another member of the conversation, as the caller: a
          *     user token's user, or `reporter_id` with a secret key. `message_id` may name one
-         *     message the reported user sent and the reporter can see; a deleted one has no
-         *     content left to keep (409 message_deleted). The report keeps a copy
+         *     message the reported user sent and the reporter can see. A deleted one can be
+         *     reported while the environment keeps its earlier versions (message_versions_days):
+         *     the copy is its tombstone and `message_versions` holds what it said; with no
+         *     version left there is nothing to keep (409 message_deleted). The report keeps a copy
          *     of that message and of the 20 messages before it (or of the latest 20, without a
          *     message), as the reporter sees them, so the evidence stays when they are edited or
          *     deleted later, and never shows a message shadowed from the reporter. `reason` is
@@ -1811,7 +2096,9 @@ export interface paths {
          * @description One entry for each API request the environment's secret keys, user tokens and
          *     agents made, and for each socket frame that failed, kept 30 days. The
          *     dashboard's own requests are left out, and so are requests refused before their
-         *     credential named an environment. No body is kept: an entry has the request's
+         *     credential named an environment and a streamed reply's appendReplyPart and
+         *     setReplyStatus calls that succeeded, several a second for each reply; a refused
+         *     one is logged. No body is kept: an entry has the request's
          *     method, path, status, error, duration and caller, never message text, tokens or
          *     keys. An entry shows within about two seconds of its request's answer; a few can
          *     be lost if a server stops. Find a request by the request id its answer carried
@@ -4044,6 +4331,40 @@ export interface webhooks {
         patch?: never;
         trace?: never;
     };
+    attachmentHeld: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The time to keep a deleted message's media service files changed, sent to your webhook endpoints
+         * @description Sent when the time PingSpan holds a deleted message's Cloudflare Images or Stream
+         *     files changes after its attachment.released, while the environment keeps a deleted
+         *     message's files (deleted_message_files_days). A report made in that window holds
+         *     them for report_retention_days: `held_until` is the new, later end; keep the file
+         *     until then, since the report shows it. They go sooner with their sender's erasure,
+         *     the plan's history limit or their conversation's purge: `held_until` is then null,
+         *     and the file can be deleted now (or at the end of a report that still holds it,
+         *     given instead). Files are named by service and the key the send gave. The event
+         *     follows the message's attachment.released: the latest one for a file is its
+         *     current end.
+         *
+         *     Signed per the Standard Webhooks specification; webhook-id is the event id, the same
+         *     on every attempt, so use it to drop duplicates. Answer any 2xx within 10 seconds.
+         *     Anything else is retried with exponential backoff for 72 hours, then marked failed.
+         *     An endpoint that has failed for 3 days is disabled.
+         */
+        post: operations["attachmentHeld"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     attachmentOpened: {
         parameters: {
             query?: never;
@@ -4067,6 +4388,37 @@ export interface webhooks {
          *     An endpoint that has failed for 3 days is disabled.
          */
         post: operations["attachmentOpened"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    messageStreamStopped: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A member or your server stopped an AI reply, sent to your webhook endpoints
+         * @description Sent once when an AI reply ends as stopped: a member's stopReply or socket
+         *     `stop_reply`, your server's stopReply, or the agent taken out of the conversation.
+         *     Stop the model that writes `reply_id`: its later parts answer 409 reply_ended.
+         *     `message` is the reply as stored, with the text sent before the stop;
+         *     `stopped_by` is the member who stopped it, or null for your server and for the
+         *     agent's removal. The message also reaches your endpoints as message.updated, or
+         *     message.deleted when it held no text.
+         *
+         *     Signed per the Standard Webhooks specification; webhook-id is the event id, the same
+         *     on every attempt, so use it to drop duplicates. Answer any 2xx within 10 seconds.
+         *     Anything else is retried with exponential backoff for 72 hours, then marked failed.
+         *     An endpoint that has failed for 3 days is disabled.
+         */
+        post: operations["messageStreamStopped"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4999,6 +5351,12 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * @description What kind of message this is in your app, such as `flight_options` or
+         *     `order_update`: 1 to 64 characters from a-z, 0-9, `_`, `.` and `-`. PingSpan stores
+         *     and returns it without reading it.
+         */
+        CustomType: string;
+        /**
          * @example {
          *       "user_id": "alice",
          *       "ttl_seconds": 3600
@@ -5087,6 +5445,7 @@ export interface components {
             view_policy_report_days: components["schemas"]["ViewPolicyReportDays"];
             media_files_require_owner: components["schemas"]["MediaFilesRequireOwner"];
             message_versions_days: components["schemas"]["MessageVersionsDays"];
+            deleted_message_files_days: components["schemas"]["DeletedMessageFilesDays"];
             send_limit_per_minute: components["schemas"]["SendLimitPerMinute"];
             send_limit_per_day: components["schemas"]["SendLimitPerDay"];
             presence_enabled: components["schemas"]["PresenceEnabled"];
@@ -5243,15 +5602,42 @@ export interface components {
          * @description How many days an edit or a delete keeps the message's earlier content, for safety
          *     reviews: read it with listMessageVersions (secret key only), and a report copies
          *     the reported message's earlier versions. A version keeps its attachments' records;
-         *     the bytes of uploaded files still go with a deleted message, unless a report
-         *     holds them, so their links stop working. exportUser includes a user's versions. 0 keeps none, as a new environment has
-         *     it, so an edit replaces the content and a delete erases it everywhere. A change
+         *     the bytes of uploaded files go with a deleted message, so their links stop
+         *     working, unless a report holds them or deleted_message_files_days keeps them.
+         *     exportUser includes a user's versions. 0 keeps none, as a new environment has it,
+         *     so an edit replaces the content and a delete erases it everywhere. A change
          *     applies to edits and deletes made after it; kept versions stay until their own
          *     time is up. They go sooner with their message's conversation, the history limit
          *     of your plan, or the erasure of their sender (deleteUser). A user token never
-         *     reads them.
+         *     reads them. Keeping versions needs the Pro plan or higher: a value above 0 on a
+         *     lower plan answers 403 plan_upgrade_required, and a move below Pro sets it back to
+         *     0 within the hour (versions kept before stay until their own time).
          */
         MessageVersionsDays: number;
+        /**
+         * @description How many days a delete keeps the message's uploaded files (managed storage and
+         *     your own bucket), so a report can still show what was sent: 0, as a new
+         *     environment has it, deletes them with the message. Kept files are signed only for
+         *     your server: through a report's copy of the message's versions (listReports,
+         *     report.created) and through listMessageVersions. Members get only the tombstone,
+         *     though a link a member got before the delete works until it expires
+         *     (attachment_link_ttl_seconds). A report made while they are kept holds them for
+         *     report_retention_days, as for any reported message. A file with a view policy is
+         *     kept no longer than view_policy_report_days, as a closed view's file, and not at
+         *     all when that is 0. Cloudflare Images and Stream
+         *     files are yours to delete: attachment.released carries this window's end in
+         *     held_until, and attachment.held tells you a later end when a report made in the
+         *     window holds them longer, or that they can go sooner. Kept files count toward
+         *     your plan's storage. At most message_versions_days, since a file is reached
+         *     through the version that names it: a higher value answers 400 invalid_request,
+         *     and lowering message_versions_days below it lowers it to match. Kept files go
+         *     sooner with their message's conversation, the history limit of your plan, or the
+         *     erasure of their sender, unless a report holds them. Needs the Pro plan or
+         *     higher: a value above 0 on a lower plan answers 403 plan_upgrade_required, and a
+         *     move below Pro sets it back to 0 within the hour (files kept before stay until
+         *     their own time).
+         */
+        DeletedMessageFilesDays: number;
         /**
          * @example {
          *       "message_edit_mode": "time_limit",
@@ -5268,6 +5654,7 @@ export interface components {
          *       "view_policy_report_days": 7,
          *       "media_files_require_owner": true,
          *       "message_versions_days": 30,
+         *       "deleted_message_files_days": 14,
          *       "send_limit_per_minute": 30,
          *       "send_limit_per_day": 2000,
          *       "presence_enabled": true,
@@ -5292,6 +5679,7 @@ export interface components {
             view_policy_report_days?: components["schemas"]["ViewPolicyReportDays"];
             media_files_require_owner?: components["schemas"]["MediaFilesRequireOwner"];
             message_versions_days?: components["schemas"]["MessageVersionsDays"];
+            deleted_message_files_days?: components["schemas"]["DeletedMessageFilesDays"];
             send_limit_per_minute?: components["schemas"]["SendLimitPerMinute"];
             send_limit_per_day?: components["schemas"]["SendLimitPerDay"];
             presence_enabled?: components["schemas"]["PresenceEnabled"];
@@ -5347,14 +5735,22 @@ export interface components {
          *         "plan": "plus"
          *       }
          *     }
+         * @example {
+         *       "name": "Support bot",
+         *       "image_url": "https://cdn.example.com/u/support-bot.png",
+         *       "kind": "agent"
+         *     }
          */
         UpsertUserRequest: {
             name?: string | null;
             image_url?: string | null;
             metadata?: components["schemas"]["Metadata"];
+            /** @description Left out, a new user is a person and an existing one keeps its kind. */
+            kind?: components["schemas"]["UserKind"];
         };
         User: {
             id: components["schemas"]["UserId"];
+            kind: components["schemas"]["UserKind"];
             name: string | null;
             image_url: string | null;
             metadata: components["schemas"]["Metadata"];
@@ -5371,6 +5767,13 @@ export interface components {
              */
             last_active_at: string | null;
         };
+        /**
+         * @description `user` for a person, `agent` for an AI agent that replies in conversations.
+         *     Only a secret key acts as an agent: it gets no user token or socket.
+         *     New values may be added.
+         * @enum {string}
+         */
+        UserKind: "user" | "agent";
         /** @description Set with setUserFlags; a new user has both false. */
         UserFlags: {
             shadow_banned: boolean;
@@ -5386,6 +5789,35 @@ export interface components {
         UserStats: {
             messages_sent: number;
             conversations: number;
+            /** @description An agent's streamed replies; absent for a person. */
+            replies?: components["schemas"]["AgentReplyStats"];
+        };
+        /**
+         * @description An agent's streamed replies. The month is the calendar month in UTC;
+         *     its counts take every reply started in it, deleted ones included, up to 10,000:
+         *     a count of 10,000 means 10,000 or more. Nothing of what the replies say is read.
+         * @example {
+         *       "streaming": 2,
+         *       "this_month": 1912,
+         *       "stopped": 41,
+         *       "interrupted": 3,
+         *       "last_reply_at": "2026-12-16T18:04:11Z"
+         *     }
+         */
+        AgentReplyStats: {
+            /** @description Its replies streaming now (listReplies lists them). */
+            streaming: number;
+            /** @description Its replies started this month. */
+            this_month: number;
+            /** @description Of those, how many ended `stopped` (MessageStream.finish_reason). */
+            stopped: number;
+            /** @description Of those, how many ended `interrupted`. */
+            interrupted: number;
+            /**
+             * Format: date-time
+             * @description When its newest reply started, of any month; null when it never replied.
+             */
+            last_reply_at: string | null;
         };
         UserPage: {
             data: components["schemas"]["User"][];
@@ -5860,6 +6292,159 @@ export interface components {
         };
         /**
          * @example {
+         *       "sender_id": "concierge",
+         *       "client_message_id": "r-7f3a",
+         *       "parent_message_id": "msg_01JDQ3ZK8M6Y2V0R1X9T4N7B5C",
+         *       "metadata": {
+         *         "model": "travel-agent-v2"
+         *       }
+         *     }
+         */
+        StartReplyRequest: {
+            /** @description The agent the reply is from, a member with kind agent (422 not_an_agent otherwise). */
+            sender_id: components["schemas"]["UserId"];
+            client_message_id: string;
+            /**
+             * @description The id of the message the reply answers: a message of this conversation that
+             *     the agent can see. Otherwise the start fails with invalid_parent_message.
+             */
+            parent_message_id?: string | null;
+            metadata?: components["schemas"]["Metadata"];
+        };
+        /**
+         * @example {
+         *       "offset": 0,
+         *       "text": "Here are three flights "
+         *     }
+         */
+        AppendReplyPartRequest: {
+            /** @description The Unicode code points of the reply sent before this part. */
+            offset: number;
+            text: string;
+        };
+        /**
+         * @example {
+         *       "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ41C6V3M8X2P7R5T9K4N1B",
+         *       "length": 23
+         *     }
+         */
+        ReplyLength: {
+            reply_id: string;
+            /** @description The Unicode code points the reply holds; the next part's offset. */
+            length: number;
+        };
+        /**
+         * @example {
+         *       "state": "tool",
+         *       "label": "Searching flights"
+         *     }
+         */
+        ReplyStatusRequest: {
+            /** @description What the agent is doing. `tool` needs a label; the others take none. */
+            state: components["schemas"]["AgentState"];
+            /** @description What the tool does, for people, such as "Searching flights". */
+            label?: string | null;
+        };
+        ReplyStatus: {
+            reply_id: string;
+            state: components["schemas"]["AgentState"];
+            label: string | null;
+        };
+        /**
+         * @description What an agent is doing while its reply streams. New values may be added.
+         * @enum {string}
+         */
+        AgentState: "thinking" | "tool" | "writing" | "error";
+        AgentStatus: {
+            state: components["schemas"]["AgentState"];
+            /** @description The tool's label for `tool`, else null. */
+            label: string | null;
+        };
+        ReplyAnswer: {
+            reply_id: string;
+            message: components["schemas"]["Message"];
+        };
+        /**
+         * @description A reply as it is now. While `state` is streaming it has `conversation_id`,
+         *     `message_id`, `text`, `length` and `status`; once `state` is done, `message`, the
+         *     stored message (deleted if it ended empty or rejected).
+         * @example {
+         *       "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ41C6V3M8X2P7R5T9K4N1B",
+         *       "state": "streaming",
+         *       "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
+         *       "message_id": "msg_01JDQ41C6V3M8X2P7R5T9K4N1B",
+         *       "text": "Here are three flights ",
+         *       "length": 23,
+         *       "status": {
+         *         "state": "tool",
+         *         "label": "Searching flights"
+         *       }
+         *     }
+         */
+        Reply: {
+            reply_id: string;
+            /** @enum {string} */
+            state: "streaming" | "done";
+            conversation_id?: string;
+            message_id?: string;
+            /** @description The text so far. */
+            text?: string;
+            /** @description The text's length in Unicode code points. */
+            length?: number;
+            /** @description The agent's last status, or null. */
+            status?: null | components["schemas"]["AgentStatus"];
+            message?: components["schemas"]["Message"];
+        };
+        StreamingReplyList: {
+            data: components["schemas"]["StreamingReply"][];
+            /** @description Every reply streaming now that the filter keeps, those past `limit` too. */
+            streaming: number;
+        };
+        /**
+         * @description A reply streaming now, without its text.
+         * @example {
+         *       "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ41C6V3M8X2P7R5T9K4N1B",
+         *       "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
+         *       "message_id": "msg_01JDQ41C6V3M8X2P7R5T9K4N1B",
+         *       "sender_id": "concierge",
+         *       "started_at": "2026-12-16T18:04:11Z",
+         *       "status": {
+         *         "state": "tool",
+         *         "label": "Searching flights"
+         *       }
+         *     }
+         */
+        StreamingReply: {
+            reply_id: string;
+            conversation_id: string;
+            message_id: string;
+            sender_id: components["schemas"]["UserId"];
+            /** Format: date-time */
+            started_at: string;
+            /**
+             * @description The agent's last status, or null when it set none, or when its process did not
+             *     answer in time.
+             */
+            status: null | components["schemas"]["AgentStatus"];
+        };
+        /** @description An AI reply's stream. Absent on a message that is not a streamed reply. */
+        MessageStream: {
+            /**
+             * @description streaming while the agent writes it; done once it ended. New values may be added.
+             * @enum {string}
+             */
+            state: "streaming" | "done";
+            /**
+             * @description How it ended, null while it streams: `done` (finishReply), `stopped` (stopReply,
+             *     a member's `stop_reply`, the agent taken out, or the conversation closed),
+             *     `interrupted` (no call for 30 seconds, or its server went away) or `rejected`
+             *     (the pre-send hook rejected it). New values may be added.
+             * @enum {string|null}
+             */
+            finish_reason: "done" | "stopped" | "interrupted" | "rejected" | null;
+        };
+        /**
+         * @example {
          *       "client_message_id": "c-5f2b",
          *       "sender_id": "alice",
          *       "text": "See you at 8? https://example.com/menu",
@@ -5934,6 +6519,21 @@ export interface components {
          *       "silent": true,
          *       "skip_push": true
          *     }
+         * @example {
+         *       "client_message_id": "c-5f30",
+         *       "sender_id": "travel-agent",
+         *       "custom_type": "flight_options",
+         *       "metadata": {
+         *         "flights": [
+         *           {
+         *             "from": "LHR",
+         *             "to": "JFK",
+         *             "departs_at": "2026-12-20T09:15:00Z",
+         *             "price": "£412"
+         *           }
+         *         ]
+         *       }
+         *     }
          */
         SendMessageRequest: {
             client_message_id: string;
@@ -5950,13 +6550,23 @@ export interface components {
              */
             type?: "system";
             /**
+             * @description Marks what kind of message this is in your app, such as `flight_options`, so
+             *     your clients know how to show it. A message with one may leave out text and
+             *     attachments when its `metadata` is not empty: the metadata is then its content,
+             *     and its `type` is `custom`. Set at send and never changed by an edit. Apps
+             *     still in use at older versions show such a message as empty, so send a short
+             *     fallback `text` while they are around.
+             */
+            custom_type?: components["schemas"]["CustomType"];
+            /**
              * @description Required with a secret key, except for a system message, where it is optional;
              *     ignored with a user token.
              */
             sender_id?: components["schemas"]["UserId"];
             /**
-             * @description Up to 4,000 characters. A message needs text, attachments or both; a send with
-             *     neither, or with empty text, fails with invalid_request.
+             * @description Up to 4,000 characters. A message needs text, attachments or both, unless it
+             *     has a `custom_type` and metadata; a send with none of these, or with empty
+             *     text, fails with invalid_request.
              */
             text?: string | null;
             /**
@@ -6075,6 +6685,15 @@ export interface components {
          *     }
          * @example {
          *       "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
+         *       "client_message_id": "c-5f31",
+         *       "custom_type": "location",
+         *       "metadata": {
+         *         "lat": 51.5072,
+         *         "lng": -0.1276
+         *       }
+         *     }
+         * @example {
+         *       "conversation_id": "cnv_01JDQ3YV2W8F5K1H7M3P9S6D4A",
          *       "client_message_id": "c-5f2d",
          *       "text": "@bob @carol dinner at 8? https://example.com/menu",
          *       "mentioned_user_ids": [
@@ -6124,6 +6743,31 @@ export interface components {
             conversation_id: string;
             /** @enum {string} */
             state: "start" | "stop";
+        };
+        /**
+         * @description The `d` of a chat.v1 `reply_sync` frame, which a member sends when it missed part of
+         *     an agent's streaming reply: after a gap in its `message.delta` offsets, or when it
+         *     reconnects or resumes while it shows a streaming message. The reply's `d` is the
+         *     reply as it is now: its text so far while it streams, its stored message once it
+         *     ended.
+         * @example {
+         *       "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ3ZK8M6Y2V0R1X9T4N7B5C"
+         *     }
+         */
+        SocketReplySync: {
+            reply_id: string;
+        };
+        /**
+         * @description The `d` of a chat.v1 `stop_reply` frame: a member stops an agent's streaming reply.
+         *     It ends with the text so far, as stopped, and the agent's server gets the
+         *     `message.stream_stopped` webhook so it stops the model. The reply's `d` is the
+         *     reply as it ended.
+         * @example {
+         *       "reply_id": "rpl_01JDQ3YV2W8F5K1H7M3P9S6D4A01JDQ3ZK8M6Y2V0R1X9T4N7B5C"
+         *     }
+         */
+        SocketStopReply: {
+            reply_id: string;
         };
         /**
          * @description The `d` of a chat.v1 `presence_sub` frame: every user whose presence the socket
@@ -6577,10 +7221,19 @@ export interface components {
             /** @description The user who sent it, or null for a system message sent as no one, or once its sender is erased (deleteUser). */
             sender_id: string | null;
             /**
-             * @description attachment when the message has attachments, with or without text.
+             * @description attachment when the message has attachments, with or without text; custom when
+             *     it has a `custom_type` and only metadata, so its text is null. New types are
+             *     added over time: show a message of a type you do not know by its text, or skip
+             *     it when it has none.
              * @enum {string}
              */
-            type: "text" | "attachment" | "system";
+            type: "text" | "attachment" | "system" | "custom";
+            /**
+             * @description The kind your app gave the message at send, such as `flight_options`, or null
+             *     when it has none. Absent from copies made before custom types existed (older
+             *     report copies and webhook deliveries): read that as null.
+             */
+            custom_type?: components["schemas"]["CustomType"] | null;
             text: string | null;
             attachments: components["schemas"]["Attachment"][];
             /** @description The id of the message this one replies to, or null. */
@@ -6642,6 +7295,12 @@ export interface components {
              *     preview was removed (removeLinkPreview).
              */
             link_preview: components["schemas"]["LinkPreview"] | null;
+            /**
+             * @description Present on an AI reply (startReply): streaming while its agent writes it, its
+             *     text arriving as `message.delta` socket frames, then done with how it ended.
+             *     Absent on every other message.
+             */
+            stream?: components["schemas"]["MessageStream"];
         };
         /**
          * @description A summary of the message a reply answers, enough to show the reply's quote. Its
@@ -6663,7 +7322,9 @@ export interface components {
             version: number;
             sender_id: string | null;
             /** @enum {string} */
-            type: "text" | "attachment" | "system";
+            type: "text" | "attachment" | "system" | "custom";
+            /** @description The parent's `custom_type`, so a quote of a custom message can name what it was; absent from older copies. */
+            custom_type?: components["schemas"]["CustomType"] | null;
             /** @description The parent's text, cut to its first 300 characters, or null when it has none or was deleted. */
             text: string | null;
             /** @description The parent's attachments, empty once it is deleted. */
@@ -6961,7 +7622,8 @@ export interface components {
              *     or, for a test push, which is never retried, it could not the first time.
              *     `rejected`: the provider refused it, as `reason` says.
              *     `invalid_token`: the provider no longer knows the token, and the device was
-             *     removed. `skipped`: no push, for `reason` (`left`, `deactivated`, `muted`,
+             *     removed. `skipped`: no push, for `reason` (`left`, `deactivated`, `agent`
+             *     when the user is an agent, `muted`,
              *     `not_mentioned` when the member hears only of mentions and the message does
              *     not mention them, `notify_off` when the member's level is `none`,
              *     `requests_off` when the user turned off pushes of message requests, `paused`
@@ -7196,7 +7858,17 @@ export interface components {
          *     }
          */
         UpdateMessageRequest: {
+            /**
+             * @description The new text: at most 4,000 characters for a person's message (400
+             *     invalid_request otherwise), 20,000 for an agent's. A custom message (`type`
+             *     custom) may take text too; its `type` and `custom_type` stay as sent.
+             */
             text?: string;
+            /**
+             * @description Replaces the message's metadata. A message with no text and no attachments
+             *     keeps its content there, so an edit that would leave it empty (`{}`) fails
+             *     with invalid_request.
+             */
             metadata?: components["schemas"]["Metadata"];
         };
         ConversationEvent: {
@@ -7344,7 +8016,7 @@ export interface components {
              *     the test sent them, so the decision's `attachment_labels` can be matched to them.
              */
             attachment_ids: string[];
-            decision?: components["schemas"]["BeforeSendDecision"];
+            decision?: components["schemas"]["BeforeSendTestDecision"];
             /**
              * @description Why the hook's answer could not be used, when ok is false.
              * @enum {string}
@@ -7378,9 +8050,14 @@ export interface components {
                     /** @description The id of the message an edit changes; null for a new message. */
                     id: string | null;
                     client_message_id: string;
-                    /** @enum {string} */
-                    type: "text" | "attachment";
-                    /** @description null when the message has attachments only. */
+                    /**
+                     * @description custom when the message has a `custom_type` and only metadata.
+                     * @enum {string}
+                     */
+                    type: "text" | "attachment" | "custom";
+                    /** @description The message's `custom_type`, or null. A rewrite cannot change it. */
+                    custom_type?: components["schemas"]["CustomType"] | null;
+                    /** @description null when the message has attachments only, or is a custom message with only metadata. */
                     text: string | null;
                     attachments: components["schemas"]["Attachment"][];
                     /** @description The id of the message this one replies to, or null. */
@@ -7426,6 +8103,30 @@ export interface components {
          *     }
          */
         BeforeSendDecision: components["schemas"]["AllowDecision"] | components["schemas"]["RejectDecision"] | components["schemas"]["RewriteDecision"] | components["schemas"]["ShadowDecision"];
+        /**
+         * @description The decision a hook test got, as BeforeSendDecision describes. The test's sample is
+         *     a person's message, so a rewrite holds at most 4,000 characters.
+         * @example {
+         *       "action": "allow"
+         *     }
+         * @example {
+         *       "action": "rewrite",
+         *       "text": "See you at 8?"
+         *     }
+         */
+        BeforeSendTestDecision: components["schemas"]["AllowDecision"] | components["schemas"]["RejectDecision"] | components["schemas"]["TestedRewriteDecision"] | components["schemas"]["ShadowDecision"];
+        TestedRewriteDecision: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "rewrite";
+            /** @description The text the hook would store instead of the sample's. */
+            text: string;
+            /** @description Replaces the message's metadata. */
+            metadata?: components["schemas"]["Metadata"];
+            attachment_labels?: components["schemas"]["AttachmentLabelsByAttachment"];
+        };
         AllowDecision: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -7449,7 +8150,11 @@ export interface components {
              * @enum {string}
              */
             action: "rewrite";
-            /** @description The text to store instead of the sender's. */
+            /**
+             * @description The text to store instead of the sender's: at most 4,000 characters for a
+             *     person's message, 20,000 for an agent's. A longer rewrite is not a decision, so
+             *     the hook's fail mode applies.
+             */
             text: string;
             /** @description Replaces the message's metadata. */
             metadata?: components["schemas"]["Metadata"];
@@ -7611,7 +8316,7 @@ export interface components {
          *     do not know as any other event.
          * @enum {string}
          */
-        WebhookEventType: "message.created" | "message.updated" | "message.deleted" | "reaction.added" | "reaction.removed" | "conversation.created" | "conversation.updated" | "conversation.expired" | "conversation.deleted" | "conversation.request_declined" | "report.created" | "user.deleted" | "push.failed" | "push_provider.failing" | "storage.failing" | "attachment.released" | "attachment.opened" | "attachment.closed";
+        WebhookEventType: "message.created" | "message.updated" | "message.deleted" | "reaction.added" | "reaction.removed" | "conversation.created" | "conversation.updated" | "conversation.expired" | "conversation.deleted" | "conversation.request_declined" | "report.created" | "user.deleted" | "push.failed" | "push_provider.failing" | "storage.failing" | "attachment.released" | "attachment.held" | "attachment.opened" | "attachment.closed" | "message.stream_stopped";
         /**
          * @description Your app's id for one install, kept across starts, such as a UUID. It cannot be
          *     only dots, which URLs read as path segments.
@@ -8395,6 +9100,8 @@ export interface components {
                 has_attachments?: boolean;
                 attachment_count?: number;
                 is_reply?: boolean;
+                /** @description The message's `custom_type`, such as `flight_options`; empty when it has none. A template can branch on it to word a custom message's push. */
+                custom_type?: string;
                 /**
                  * @description The message this one replies to, when the recipient can see it; absent when
                  *     the message is not a reply, the recipient cannot see the parent, or hides
@@ -9402,6 +10109,50 @@ export interface components {
         };
         /**
          * @example {
+         *       "id": "evt_01KBRZ6Y7A3M5Q9V2C8D4E6F0V",
+         *       "type": "attachment.held",
+         *       "created_at": "2026-12-16T14:02:26Z",
+         *       "data": {
+         *         "conversation_id": "cnv_01KBRZ5X2B4N6R8T0V2W4Y6Z8H",
+         *         "message_id": "msg_01KBRZ6Y7A3M5Q9V2C8D4E6F0G",
+         *         "attachments": [
+         *           {
+         *             "storage": "cloudflare_stream",
+         *             "key": "0123456789abcdef0123456789abcdef",
+         *             "held_until": "2027-06-14T14:02:26Z"
+         *           }
+         *         ]
+         *       }
+         *     }
+         */
+        AttachmentHeldEvent: {
+            id: string;
+            /** @enum {string} */
+            type: "attachment.held";
+            /** Format: date-time */
+            created_at: string;
+            data: {
+                conversation_id: string;
+                message_id: string;
+                attachments: {
+                    /**
+                     * @description Where the file is. New values may be added.
+                     * @enum {string}
+                     */
+                    storage: "cloudflare_images" | "cloudflare_stream";
+                    /** @description The file's id in the service, as the send gave it. */
+                    key: string;
+                    /**
+                     * Format: date-time
+                     * @description Until when to keep the file now; null when nothing holds it any longer,
+                     *     so it can be deleted.
+                     */
+                    held_until: string | null;
+                }[];
+            };
+        };
+        /**
+         * @example {
          *       "id": "evt_01KBRZ6Y7A3M5Q9V2C8D4E6F1A",
          *       "type": "attachment.opened",
          *       "created_at": "2026-12-13T14:02:26Z",
@@ -9434,6 +10185,58 @@ export interface components {
                 opened_at: string;
                 /** Format: date-time */
                 window_ends_at: string;
+            };
+        };
+        /**
+         * @example {
+         *       "id": "evt_01KBRZ6Y7A3M5Q9V2C8D4E6F2C",
+         *       "type": "message.stream_stopped",
+         *       "created_at": "2026-12-16T09:12:41Z",
+         *       "data": {
+         *         "reply_id": "rpl_01KBRZ5X2B4N6R8T0V2W4Y6Z8H01KBRZ6Y7A3M5Q9V2C8D4E6F2D",
+         *         "message": {
+         *           "id": "msg_01KBRZ6Y7A3M5Q9V2C8D4E6F2D",
+         *           "conversation_id": "cnv_01KBRZ5X2B4N6R8T0V2W4Y6Z8H",
+         *           "seq": 418,
+         *           "version": 1004,
+         *           "client_message_id": "r-7f3a",
+         *           "sender_id": "concierge",
+         *           "type": "text",
+         *           "text": "Here are three flights to Lisbon on Saturday",
+         *           "attachments": [],
+         *           "parent_message_id": null,
+         *           "parent": null,
+         *           "metadata": {},
+         *           "mentioned_user_ids": [],
+         *           "mention_all": false,
+         *           "silent": false,
+         *           "moderation": "allowed",
+         *           "moderation_skipped": false,
+         *           "created_at": "2026-12-16T09:12:30Z",
+         *           "edited_at": "2026-12-16T09:12:41Z",
+         *           "deleted_at": null,
+         *           "reactions": [],
+         *           "link_preview": null,
+         *           "stream": {
+         *             "state": "done",
+         *             "finish_reason": "stopped"
+         *           }
+         *         },
+         *         "stopped_by": "user_alice"
+         *       }
+         *     }
+         */
+        MessageStreamStoppedEvent: {
+            id: string;
+            /** @enum {string} */
+            type: "message.stream_stopped";
+            /** Format: date-time */
+            created_at: string;
+            data: {
+                reply_id: string;
+                message: components["schemas"]["Message"];
+                /** @description The member who stopped it, or null for your server or the agent's removal. */
+                stopped_by: string | null;
             };
         };
         /**
@@ -9619,10 +10422,20 @@ export interface components {
          *     succeeds. A deleted message answers 409 `message_deleted`.
          */
         IfMatchLabels: string;
+        /**
+         * @description `*` makes the call create the user only, as RFC 9110 defines it for PUT: when a
+         *     user already has the id, or one with it is still being erased, nothing changes
+         *     and the call fails with 412 `user_exists` (409 `user_being_deleted` for the
+         *     erasure). The check and the write are one step, so a user your server creates at
+         *     the same moment is never changed. Without the header the call creates or replaces.
+         */
+        IfNoneMatchUser: "*";
         ApiKeyId: string;
         UserId: components["schemas"]["UserId"];
         BlockedUserId: components["schemas"]["UserId"];
         ConversationId: string;
+        /** @description The reply's id, as startReply answered it. */
+        ReplyId: string;
         MessageId: string;
         AttachmentId: string;
         /** @description Your app's name for the reaction, such as `heart` or `thumbs_up`. */
@@ -9688,6 +10501,7 @@ export interface operations {
                 /** @description The start of a user id, or of a name in any case. */
                 search?: string;
                 status?: components["schemas"]["UserStatus"];
+                kind?: components["schemas"]["UserKind"];
                 /** @description The `next_cursor` or `previous_cursor` of a page. */
                 cursor?: string;
                 limit?: number;
@@ -9736,7 +10550,16 @@ export interface operations {
     upsertUser: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description `*` makes the call create the user only, as RFC 9110 defines it for PUT: when a
+                 *     user already has the id, or one with it is still being erased, nothing changes
+                 *     and the call fails with 412 `user_exists` (409 `user_being_deleted` for the
+                 *     erasure). The check and the write are one step, so a user your server creates at
+                 *     the same moment is never changed. Without the header the call creates or replaces.
+                 */
+                "If-None-Match"?: components["parameters"]["IfNoneMatchUser"];
+            };
             path: {
                 user_id: components["parameters"]["UserId"];
             };
@@ -9845,6 +10668,54 @@ export interface operations {
             /** @description The user's unread totals */
             200: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreadCounts"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    markAllReadForUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Makes the request safe to retry. Send a new unique value, such as a UUID v4, for
+                 *     each operation, and the same value on every retry of it. The first request that
+                 *     succeeds is stored with the key for 24 hours, in the same transaction as its
+                 *     effect; a retry gets that answer again, marked `Idempotent-Replayed: true`, and
+                 *     changes nothing. An error is not stored, so a retry after one runs again. An error
+                 *     after the write committed, such as setUserFlags failing to close a deactivated
+                 *     user's sockets, keeps the key for that request: retry it with the same body, and
+                 *     it runs again, as it also does while that work is still running. The key is
+                 *     scoped to the environment and the caller: the user for a user token, the
+                 *     environment's server for any secret key, so a retry after a key rotation still
+                 *     matches. A dashboard operation, which a signed-in session calls, scopes its key to
+                 *     the signed-in person instead. The same key with another method, path or body fails with 422
+                 *     `idempotency_key_reused`; a key whose first request has not committed yet fails
+                 *     with 409 `idempotency_key_in_use`. After 24 hours a key runs as a
+                 *     new request. A POST that changes nothing, such as createToken,
+                 *     testBeforeSendHook, previewPushTemplate, testWebhookEndpoint or
+                 *     createWebhookListener, takes no key: retry it as it is. Neither do signing in or
+                 *     out, minting an environment token or a billing link, opening a checkout, or the
+                 *     writes an emailed link or a command line sign-in makes, which each answer a
+                 *     retry by their own rules.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user's unread totals after the change */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["IdempotentReplayed"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -10006,6 +10877,52 @@ export interface operations {
             /** @description The user's unread totals */
             200: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreadCounts"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    markAllRead: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Makes the request safe to retry. Send a new unique value, such as a UUID v4, for
+                 *     each operation, and the same value on every retry of it. The first request that
+                 *     succeeds is stored with the key for 24 hours, in the same transaction as its
+                 *     effect; a retry gets that answer again, marked `Idempotent-Replayed: true`, and
+                 *     changes nothing. An error is not stored, so a retry after one runs again. An error
+                 *     after the write committed, such as setUserFlags failing to close a deactivated
+                 *     user's sockets, keeps the key for that request: retry it with the same body, and
+                 *     it runs again, as it also does while that work is still running. The key is
+                 *     scoped to the environment and the caller: the user for a user token, the
+                 *     environment's server for any secret key, so a retry after a key rotation still
+                 *     matches. A dashboard operation, which a signed-in session calls, scopes its key to
+                 *     the signed-in person instead. The same key with another method, path or body fails with 422
+                 *     `idempotency_key_reused`; a key whose first request has not committed yet fails
+                 *     with 409 `idempotency_key_in_use`. After 24 hours a key runs as a
+                 *     new request. A POST that changes nothing, such as createToken,
+                 *     testBeforeSendHook, previewPushTemplate, testWebhookEndpoint or
+                 *     createWebhookListener, takes no key: retry it as it is. Neither do signing in or
+                 *     out, minting an environment token or a billing link, opening a checkout, or the
+                 *     writes an emailed link or a command line sign-in makes, which each answer a
+                 *     retry by their own rules.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user's unread totals after the change */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["IdempotentReplayed"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -11237,6 +12154,270 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    startReply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Retry of a reply already started; the reply's id and its message as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyAnswer"];
+                };
+            };
+            /** @description Reply started */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyAnswer"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listReplies: {
+        parameters: {
+            query?: {
+                /** @description Only the replies of this agent. */
+                sender_id?: components["schemas"]["UserId"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The replies streaming now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamingReplyList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getReply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reply now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reply"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    appendReplyPart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppendReplyPartRequest"];
+            };
+        };
+        responses: {
+            /** @description The length the reply holds now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyLength"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setReplyStatus: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Makes the request safe to retry. Send a new unique value, such as a UUID v4, for
+                 *     each operation, and the same value on every retry of it. The first request that
+                 *     succeeds is stored with the key for 24 hours, in the same transaction as its
+                 *     effect; a retry gets that answer again, marked `Idempotent-Replayed: true`, and
+                 *     changes nothing. An error is not stored, so a retry after one runs again. An error
+                 *     after the write committed, such as setUserFlags failing to close a deactivated
+                 *     user's sockets, keeps the key for that request: retry it with the same body, and
+                 *     it runs again, as it also does while that work is still running. The key is
+                 *     scoped to the environment and the caller: the user for a user token, the
+                 *     environment's server for any secret key, so a retry after a key rotation still
+                 *     matches. A dashboard operation, which a signed-in session calls, scopes its key to
+                 *     the signed-in person instead. The same key with another method, path or body fails with 422
+                 *     `idempotency_key_reused`; a key whose first request has not committed yet fails
+                 *     with 409 `idempotency_key_in_use`. After 24 hours a key runs as a
+                 *     new request. A POST that changes nothing, such as createToken,
+                 *     testBeforeSendHook, previewPushTemplate, testWebhookEndpoint or
+                 *     createWebhookListener, takes no key: retry it as it is. Neither do signing in or
+                 *     out, minting an environment token or a billing link, opening a checkout, or the
+                 *     writes an emailed link or a command line sign-in makes, which each answer a
+                 *     retry by their own rules.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description The status the members got */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["IdempotentReplayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyStatus"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    finishReply: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Makes the request safe to retry. Send a new unique value, such as a UUID v4, for
+                 *     each operation, and the same value on every retry of it. The first request that
+                 *     succeeds is stored with the key for 24 hours, in the same transaction as its
+                 *     effect; a retry gets that answer again, marked `Idempotent-Replayed: true`, and
+                 *     changes nothing. An error is not stored, so a retry after one runs again. An error
+                 *     after the write committed, such as setUserFlags failing to close a deactivated
+                 *     user's sockets, keeps the key for that request: retry it with the same body, and
+                 *     it runs again, as it also does while that work is still running. The key is
+                 *     scoped to the environment and the caller: the user for a user token, the
+                 *     environment's server for any secret key, so a retry after a key rotation still
+                 *     matches. A dashboard operation, which a signed-in session calls, scopes its key to
+                 *     the signed-in person instead. The same key with another method, path or body fails with 422
+                 *     `idempotency_key_reused`; a key whose first request has not committed yet fails
+                 *     with 409 `idempotency_key_in_use`. After 24 hours a key runs as a
+                 *     new request. A POST that changes nothing, such as createToken,
+                 *     testBeforeSendHook, previewPushTemplate, testWebhookEndpoint or
+                 *     createWebhookListener, takes no key: retry it as it is. Neither do signing in or
+                 *     out, minting an environment token or a billing link, opening a checkout, or the
+                 *     writes an emailed link or a command line sign-in makes, which each answer a
+                 *     retry by their own rules.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reply's id and its stored message */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["IdempotentReplayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyAnswer"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    stopReply: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Makes the request safe to retry. Send a new unique value, such as a UUID v4, for
+                 *     each operation, and the same value on every retry of it. The first request that
+                 *     succeeds is stored with the key for 24 hours, in the same transaction as its
+                 *     effect; a retry gets that answer again, marked `Idempotent-Replayed: true`, and
+                 *     changes nothing. An error is not stored, so a retry after one runs again. An error
+                 *     after the write committed, such as setUserFlags failing to close a deactivated
+                 *     user's sockets, keeps the key for that request: retry it with the same body, and
+                 *     it runs again, as it also does while that work is still running. The key is
+                 *     scoped to the environment and the caller: the user for a user token, the
+                 *     environment's server for any secret key, so a retry after a key rotation still
+                 *     matches. A dashboard operation, which a signed-in session calls, scopes its key to
+                 *     the signed-in person instead. The same key with another method, path or body fails with 422
+                 *     `idempotency_key_reused`; a key whose first request has not committed yet fails
+                 *     with 409 `idempotency_key_in_use`. After 24 hours a key runs as a
+                 *     new request. A POST that changes nothing, such as createToken,
+                 *     testBeforeSendHook, previewPushTemplate, testWebhookEndpoint or
+                 *     createWebhookListener, takes no key: retry it as it is. Neither do signing in or
+                 *     out, minting an environment token or a billing link, opening a checkout, or the
+                 *     writes an emailed link or a command line sign-in makes, which each answer a
+                 *     retry by their own rules.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The reply's id, as startReply answered it. */
+                reply_id: components["parameters"]["ReplyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reply's id and its stored message */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["IdempotentReplayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyAnswer"];
+                };
             };
             default: components["responses"]["Error"];
         };
@@ -15384,6 +16565,28 @@ export interface operations {
             };
         };
     };
+    attachmentHeld: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachmentHeldEvent"];
+            };
+        };
+        responses: {
+            /** @description Received; any 2xx counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     attachmentOpened: {
         parameters: {
             query?: never;
@@ -15394,6 +16597,28 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AttachmentOpenedEvent"];
+            };
+        };
+        responses: {
+            /** @description Received; any 2xx counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    messageStreamStopped: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MessageStreamStoppedEvent"];
             };
         };
         responses: {

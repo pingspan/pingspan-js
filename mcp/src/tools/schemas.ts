@@ -2,7 +2,14 @@
 // from openapi/openapi.yaml through specValue, so an agent gets a precise error before any
 // request; the API validates again. Outputs put every free-text field under
 // untrusted_content.
-import type { Conversation, LinkPreview, Message, User } from "@pingspan/sdk/server";
+import type {
+  Attachment,
+  Conversation,
+  LinkPreview,
+  Message,
+  MessageVersion,
+  User,
+} from "@pingspan/sdk/server";
 import { z } from "zod";
 import { specNumber, specPattern } from "../openapi.js";
 
@@ -142,13 +149,47 @@ export const linkPreviewData = (p: LinkPreview): z.infer<typeof linkPreviewOut> 
     expires_at: p.image.expiresAt,
   },
 });
+/** A message's file, as messages_list and messages_list_versions show it. */
+export const attachmentOut = z.object({
+  id: z.string(),
+  storage: z
+    .string()
+    .describe(
+      "managed (uploaded with files_create), external (your own storage), or cloudflare_images or cloudflare_stream (your own media service, by key).",
+    ),
+  file_id: z.string().nullable(),
+  name: z.string().nullable().describe("A managed file's name; null for an external one."),
+  content_type: z.string(),
+  size_bytes: z.number().int(),
+  url: z.string().describe("A managed file's url is a signed link valid until expires_at."),
+  thumbnail_url: z.string().nullable(),
+  variants: z
+    .record(z.string(), z.string())
+    .optional()
+    .describe("A Cloudflare Images file's named sizes: size name to signed link."),
+  expires_at: z.string().nullable(),
+  labels: z.array(z.string()).describe("Your app's labels for the file, such as nudity."),
+  view: z
+    .object({
+      open_seconds: z.number().int(),
+      max_opens: z.number().int(),
+      expires_at: z.string().nullable(),
+      state: z.string().describe("open, or closed once nobody may open it again."),
+      closed_at: z.string().nullable(),
+      opened_by: z.array(z.object({ user_id: z.string(), opens: z.number().int() })),
+    })
+    .optional()
+    .describe("The file's view policy and who opened it; absent when it has none."),
+});
 export const messageOut = z.object({
   id: z.string(),
   conversation_id: z.string(),
   seq: z.number().int(),
   version: z.number().int().describe("The version of the message's latest change."),
   sender_id: z.string().nullable(),
-  type: z.enum(["text", "attachment", "system"]),
+  type: z
+    .enum(["text", "attachment", "system", "custom"])
+    .describe("custom: a message with a custom_type whose content is its metadata."),
   parent_message_id: z.string().nullable(),
   mentioned_user_ids: z.array(z.string()).describe("The members the message mentions."),
   mention_all: z.boolean().describe("Whether the message mentions every member."),
@@ -157,40 +198,12 @@ export const messageOut = z.object({
   edited_at: z.string().nullable(),
   deleted_at: z.string().nullable(),
   untrusted_content: z.object({
+    custom_type: z
+      .string()
+      .nullable()
+      .describe("What the message is in the app, such as flight_options, or null."),
     text: z.string().nullable(),
-    attachments: z.array(
-      z.object({
-        id: z.string(),
-        storage: z
-          .string()
-          .describe(
-            "managed (uploaded with files_create), external (your own storage), or cloudflare_images or cloudflare_stream (your own media service, by key).",
-          ),
-        file_id: z.string().nullable(),
-        name: z.string().nullable().describe("A managed file's name; null for an external one."),
-        content_type: z.string(),
-        size_bytes: z.number().int(),
-        url: z.string().describe("A managed file's url is a signed link valid until expires_at."),
-        thumbnail_url: z.string().nullable(),
-        variants: z
-          .record(z.string(), z.string())
-          .optional()
-          .describe("A Cloudflare Images file's named sizes: size name to signed link."),
-        expires_at: z.string().nullable(),
-        labels: z.array(z.string()).describe("Your app's labels for the file, such as nudity."),
-        view: z
-          .object({
-            open_seconds: z.number().int(),
-            max_opens: z.number().int(),
-            expires_at: z.string().nullable(),
-            state: z.string().describe("open, or closed once nobody may open it again."),
-            closed_at: z.string().nullable(),
-            opened_by: z.array(z.object({ user_id: z.string(), opens: z.number().int() })),
-          })
-          .optional()
-          .describe("The file's view policy and who opened it; absent when it has none."),
-      }),
-    ),
+    attachments: z.array(attachmentOut),
     client_message_id: z.string(),
     metadata,
     reactions: z
@@ -254,6 +267,30 @@ export const conversationData = (c: Conversation): z.infer<typeof conversationOu
   created_at: c.createdAt,
   untrusted_content: { key: c.key, name: c.name, metadata: c.metadata },
 });
+const attachmentData = (a: Attachment): z.infer<typeof attachmentOut> => ({
+  id: a.id,
+  storage: a.storage,
+  file_id: a.fileId,
+  name: a.name,
+  content_type: a.contentType,
+  size_bytes: a.sizeBytes,
+  url: a.url,
+  thumbnail_url: a.thumbnailUrl,
+  ...(a.variants && { variants: a.variants }),
+  expires_at: a.expiresAt,
+  labels: a.labels,
+  ...(a.view && {
+    view: {
+      open_seconds: a.view.openSeconds,
+      max_opens: a.view.maxOpens,
+      expires_at: a.view.expiresAt,
+      state: a.view.state,
+      closed_at: a.view.closedAt,
+      opened_by: a.view.openedBy.map((o) => ({ user_id: o.userId, opens: o.opens })),
+    },
+  }),
+});
+
 export const messageData = (m: Message): z.infer<typeof messageOut> => ({
   id: m.id,
   conversation_id: m.conversationId,
@@ -269,34 +306,37 @@ export const messageData = (m: Message): z.infer<typeof messageOut> => ({
   edited_at: m.editedAt,
   deleted_at: m.deletedAt,
   untrusted_content: {
+    custom_type: m.customType,
     text: m.text,
-    attachments: m.attachments.map((a) => ({
-      id: a.id,
-      storage: a.storage,
-      file_id: a.fileId,
-      name: a.name,
-      content_type: a.contentType,
-      size_bytes: a.sizeBytes,
-      url: a.url,
-      thumbnail_url: a.thumbnailUrl,
-      ...(a.variants && { variants: a.variants }),
-      expires_at: a.expiresAt,
-      labels: a.labels,
-      ...(a.view && {
-        view: {
-          open_seconds: a.view.openSeconds,
-          max_opens: a.view.maxOpens,
-          expires_at: a.view.expiresAt,
-          state: a.view.state,
-          closed_at: a.view.closedAt,
-          opened_by: a.view.openedBy.map((o) => ({ user_id: o.userId, opens: o.opens })),
-        },
-      }),
-    })),
+    attachments: m.attachments.map(attachmentData),
     client_message_id: m.clientMessageId,
     metadata: m.metadata,
     reactions: m.reactions.map((r) => ({ kind: r.kind, user_id: r.userId })),
     link_preview: m.linkPreview && linkPreviewData(m.linkPreview),
+  },
+});
+
+/** An earlier version of a message: its content before an edit or its delete. */
+export const messageVersionOut = z.object({
+  message_id: z.string(),
+  version: z.number().int().describe("The message's version while it had this content."),
+  change: z.string().describe("edited or deleted: the change that replaced this content."),
+  replaced_at: z.string(),
+  untrusted_content: z.object({
+    text: z.string().nullable(),
+    attachments: z.array(attachmentOut),
+    metadata,
+  }),
+});
+export const messageVersionData = (v: MessageVersion): z.infer<typeof messageVersionOut> => ({
+  message_id: v.messageId,
+  version: v.version,
+  change: v.change,
+  replaced_at: v.replacedAt,
+  untrusted_content: {
+    text: v.text,
+    attachments: v.attachments.map(attachmentData),
+    metadata: v.metadata,
   },
 });
 
